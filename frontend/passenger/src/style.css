@@ -1,0 +1,81 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #12243a;
+  background: #eef4f8;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 32px 20px 48px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  color: #286fa8;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+h1,
+h2 {
+  margin: 0;
+}
+
+#updated-at {
+  color: #587087;
+}
+
+.board {
+  background: white;
+  border: 1px solid #d7e1e8;
+  border-radius: 12px;
+  margin-top: 24px;
+  padding: 20px;
+  box-shadow: 0 8px 24px rgba(18, 36, 58, 0.08);
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin-top: 16px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 14px 12px;
+  border-bottom: 1px solid #e6edf2;
+  text-align: left;
+  white-space: nowrap;
+}
+
+th {
+  background: #f5f8fa;
+  color: #34526b;
+  font-size: 0.85rem;
+}
+
+.gate {
+  font-weight: 800;
+  color: #0b6b43;
+}
+
+.error {
+  background: #fff1f1;
+  border: 1px solid #e5aaaa;
+  border-radius: 8px;
+  color: #8a2020;
+  padding: 12px;
+}

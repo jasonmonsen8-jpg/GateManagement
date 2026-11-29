@@ -1,0 +1,28 @@
+{
+  "name": "softwareproject",
+  "version": "1.0.0",
+  "description": "This is a model system of how communication between gate managers and grounds crew could look for quick efficient communication at an airport.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "test:e2e": "playwright test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jasonmonsen8-jpg/GateManagement.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/jasonmonsen8-jpg/GateManagement/issues"
+  },
+  "homepage": "https://github.com/jasonmonsen8-jpg/GateManagement#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.65.1"
+  }
+}

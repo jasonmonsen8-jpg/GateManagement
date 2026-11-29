@@ -1,0 +1,120 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #16283b;
+  background: #edf2f6;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 28px 20px 48px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  color: #286fa8;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 800;
+}
+
+h1,
+h2,
+h3 {
+  margin-top: 0;
+}
+
+.crew-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  margin-top: 24px;
+}
+
+.panel {
+  background: white;
+  border: 1px solid #d8e1e8;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 8px 24px rgba(18, 36, 58, 0.08);
+}
+
+.readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: fit-content;
+}
+
+input,
+textarea,
+button {
+  min-height: 42px;
+  border-radius: 8px;
+  border: 1px solid #b9c7d3;
+  padding: 8px 10px;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+button {
+  border: none;
+  background: #1769aa;
+  color: white;
+  cursor: pointer;
+  font-weight: 800;
+}
+
+button:disabled {
+  background: #aab7c2;
+  cursor: not-allowed;
+}
+
+.notification-list {
+  display: grid;
+  gap: 12px;
+}
+
+.notification {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid #d8e1e8;
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.notification-status {
+  color: #286fa8;
+  font-weight: 800;
+}
+
+.notification h3,
+.notification p {
+  margin: 4px 0;
+}
+
+.error {
+  background: #fff1f1;
+  border: 1px solid #e5aaaa;
+  border-radius: 8px;
+  color: #8a2020;
+  padding: 12px;
+}
+
+@media (max-width: 900px) {
+  .crew-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .notification {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

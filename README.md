@@ -61,7 +61,7 @@ also view in-app readiness alerts.
    npm install
    npm run build
    cd ..
-   cd flight-control
+   cd flight_control_ui
    npm install
    npm run build
    cd ..
@@ -116,7 +116,7 @@ also view in-app readiness alerts.
    cd ~
    cd GateManagement
    cd frontend
-   cd flight-control
+   cd flight_control_ui
    npm run dev
    ```
 
@@ -211,7 +211,7 @@ the unfiltered API but do not appear in a crew-specific list.
   delivery adapters.
 - `common/`: types shared by the backend components. `main.py` and
   `gate_management/` preserve compatibility imports.
-- `frontend/passenger`, `frontend/flight-control`, `frontend/grounds-crew`:
+- `frontend/passenger`, `frontend/flight_control_ui`, `frontend/grounds-crew`:
   independent TypeScript/Vite applications. The unused `counter.ts` files and
   template assets are Vite scaffolding, not product features.
 - `frontend/flight-deck`: a simple static page served by FastAPI.

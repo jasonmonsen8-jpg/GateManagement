@@ -59,6 +59,7 @@ h2 {
 }
 
 select,
+input[type="number"],
 button {
   min-height: 42px;
   border-radius: 8px;

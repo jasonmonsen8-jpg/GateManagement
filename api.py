@@ -1,41 +1,56 @@
 from datetime import datetime, timedelta, timezone
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import logging
 import os
-from pathlib import Path
 import urllib.parse
 import urllib.request
 import json
+from typing import Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictBool
 import jwt
 
-from main import (
+from common.models import (
 	AssignmentResult,
-	DatabaseRepository,
 	ExternalScheduleUpdate,
-	Flight,
-	Gate,
+	FlightStatus,
 	GateStatus,
-	GateRegulator,
-	GateAssignmentService,
-	FlightOperationsService,
-	ExternalIntegrationGateway,
-	NotificationDeliveryAdapter,
-	PostgreSQLRepository,
+	UpdateType,
 )
+from database_repository.repository import DatabaseRepository
+from external_integration_gateway.gateway import ExternalIntegrationGateway, NotificationDeliveryAdapter
+from flight_operations_service.models import Flight
+from flight_operations_service.service import FlightOperationsService
+from gate_assignment_service.models import Gate
+from gate_assignment_service.service import GateAssignmentService, GateRegulator
 
 
 class AssignmentRequest(BaseModel):
 	flightNumber: str
+	landingConditionsConfirmed: StrictBool = False
+	crewId: int = Field(gt=0, le=9_007_199_254_740_991, strict=True)
 
 
 class AcknowledgementRequest(BaseModel):
 	crewId: int
 
 
+class ReceiptRequest(BaseModel):
+	crewId: int = Field(gt=0, le=9_007_199_254_740_991, strict=True)
+	notificationIds: list[str] = Field(min_length=1, max_length=500)
+
+
+class DepartureRequest(BaseModel):
+	gateId: str = Field(min_length=1)
+
+
 class ReadinessRequest(BaseModel):
 	checklist: str
+	notificationId: str | None = Field(default=None, min_length=1)
 
 
 class ExternalScheduleRequest(BaseModel):
@@ -59,25 +74,7 @@ class OidcCallbackRequest(BaseModel):
 	codeVerifier: str
 
 
-def create_configured_repository():
-	postgresConnection = os.getenv("GATE_POSTGRES_CONNECTION")
-	if postgresConnection:
-		return PostgreSQLRepository(postgresConnection)
-	envFile = Path(__file__).resolve().parent / ".env.postgres"
-	if envFile.exists():
-		values = {}
-		for line in envFile.read_text(encoding="ascii").splitlines():
-			if "=" in line:
-				key, value = line.split("=", 1)
-				values[key] = value
-		if {"POSTGRES_PORT","POSTGRES_DB","POSTGRES_USER","POSTGRES_PASSWORD"} <= values.keys():
-			connectionString = (
-				f"host=127.0.0.1 port={values['POSTGRES_PORT']} "
-				f"dbname={values['POSTGRES_DB']} "
-				f"user={values['POSTGRES_USER']} "
-				f"password={values['POSTGRES_PASSWORD']}"
-			)
-			return PostgreSQLRepository(connectionString)
+def create_configured_repository() -> DatabaseRepository:
 	sqlitePath = os.getenv(
 		"GATE_MANAGEMENT_DATABASE",
 		"gate-management.sqlite3",
@@ -114,7 +111,31 @@ def create_app(
 	oidcRedirectUri: str | None = None,
 	oidcScope: str = "openid profile email",
 ) -> FastAPI:
-	app = FastAPI(title="Westlake Airport Gate Management")
+	@asynccontextmanager
+	async def lifespan(_app: FastAPI):
+		async def check_overdue() -> None:
+			while True:
+				if repository is not None:
+					try:
+						await asyncio.to_thread(
+							repository.recordOverdueNotifications,
+							datetime.now(timezone.utc),
+						)
+					except Exception:
+						logging.getLogger(__name__).exception(
+							"Unable to record overdue notification alerts"
+						)
+				await asyncio.sleep(5)
+
+		task = asyncio.create_task(check_overdue())
+		try:
+			yield
+		finally:
+			task.cancel()
+			with suppress(asyncio.CancelledError):
+				await task
+
+	app = FastAPI(title="Westlake Airport Gate Management", lifespan=lifespan)
 	app.mount(
 		"/passenger",
 		StaticFiles(
@@ -139,6 +160,11 @@ def create_app(
 		),
 		name="grounds-crew",
 	)
+	app.mount(
+		"/flight-deck",
+		StaticFiles(directory="frontend/flight-deck", html=True),
+		name="flight-deck",
+	)
 	regulator = GateRegulator(
 		gates=gates or [],
 		flights=flights or [],
@@ -151,9 +177,11 @@ def create_app(
 	flightOperations = FlightOperationsService(regulator)
 	externalGateway = ExternalIntegrationGateway(regulator)
 	acknowledgedNotifications: set[str] = set()
+	receivedNotifications: set[str] = set()
 	groundCrewReadiness: dict[int, bool] = {}
 	flightDeckReadiness: set[str] = set()
 	manualFallbackNotifications: set[str] = set()
+	inMemoryAlerts: list[dict[str, str]] = []
 	revokedTokens: set[str] = set()
 	roleTokens = dict(apiTokens or {})
 	if apiToken is not None:
@@ -229,9 +257,7 @@ def create_app(
 
 	@app.get("/health")
 	def health() -> dict[str, str]:
-		if isinstance(regulator.repository, PostgreSQLRepository):
-			database = "postgresql"
-		elif isinstance(regulator.repository, DatabaseRepository):
+		if isinstance(regulator.repository, DatabaseRepository):
 			database = "sqlite"
 		else:
 			database = "none"
@@ -356,22 +382,62 @@ def create_app(
 			raise HTTPException(status_code=404, detail="Flight not found")
 		if gateId not in regulator.gates:
 			raise HTTPException(status_code=404, detail="Gate not found")
+		if not request.landingConditionsConfirmed:
+			raise HTTPException(status_code=400, detail="Confirm landing conditions before assigning a gate")
 
 		result = gateAssignment.assign(
 			request.flightNumber,
 			gateId,
 			datetime.now(timezone.utc),
+			request.crewId,
 		)
-		if result is not AssignmentResult.ACCEPTED:
+		if result is AssignmentResult.FAILED:
+			if regulator.gates[gateId].gateStatus is GateStatus.MAINTENANCE:
+				createdAt = datetime.now(timezone.utc)
+				alertId = str(uuid4())
+				message = (
+					f"Gate {gateId} is under maintenance and cannot be assigned "
+					f"to flight {request.flightNumber}. Flight Control must select another gate."
+				)
+				if regulator.repository is not None:
+					regulator.repository.saveAlert(
+						alertId, "flight_deck", "gate_maintenance", message, createdAt,
+					)
+				else:
+					inMemoryAlerts.append({
+						"alertId": alertId, "recipient": "flight_deck",
+						"kind": "gate_maintenance", "message": message,
+						"createdAt": createdAt.isoformat(),
+					})
 			raise HTTPException(
 				status_code=409,
-				detail="Gate is unavailable or notification failed",
+				detail="Gate is unavailable. Select another available gate.",
 			)
+		if result is AssignmentResult.OUTSIDE_ARRIVAL_WINDOW:
+			raise HTTPException(
+				status_code=409,
+				detail="Flight must be within 30 minutes before its scheduled arrival",
+			)
+		if result is AssignmentResult.FLIGHT_DEPARTED:
+			raise HTTPException(status_code=409, detail="Flight has already departed")
 		return {
 			"status": result.value,
 			"flightNumber": request.flightNumber,
 			"gateId": gateId,
 		}
+
+	@app.post("/api/flights/{flightId}/departure")
+	def record_departure(
+		flightId: str,
+		request: DepartureRequest,
+		authorization: str | None = Header(default=None),
+	) -> dict[str, str]:
+		requireMutationAuthorization("flight_control", authorization)
+		if flightId not in regulator.flights:
+			raise HTTPException(status_code=404, detail="Flight not found")
+		if not regulator.departFlight(flightId, request.gateId, datetime.now(timezone.utc)):
+			raise HTTPException(status_code=409, detail="Flight is not assigned to that gate or has already departed")
+		return {"flightNumber": flightId, "gateId": request.gateId, "status": "Departed"}
 
 	@app.post("/api/notifications/{notificationId}/acknowledge")
 	def acknowledge_notification(
@@ -382,6 +448,16 @@ def create_app(
 		requireMutationAuthorization("grounds_crew", authorization)
 		if request.crewId < 1:
 			raise HTTPException(status_code=422, detail="Crew ID must be positive")
+		updates = (
+			regulator.repository.getGateUpdates()
+			if regulator.repository is not None
+			else tuple(regulator.gateUpdates)
+		)
+		update = next(
+			(item for item in updates if item.updateId == notificationId), None
+		)
+		if update is not None and update.crewId is not None and update.crewId != request.crewId:
+			raise HTTPException(status_code=403, detail="Notification is assigned to another crew")
 		acknowledgedNotifications.add(notificationId)
 		if regulator.repository is not None:
 			regulator.repository.saveNotificationAcknowledgement(
@@ -395,7 +471,9 @@ def create_app(
 		}
 
 	@app.get("/api/notifications")
-	def get_notifications() -> list[dict[str, object]]:
+	def get_notifications(
+		crewId: int | None = Query(default=None, gt=0),
+	) -> list[dict[str, object]]:
 		if regulator.repository is not None:
 			updates = regulator.repository.getGateUpdates()
 		else:
@@ -404,6 +482,11 @@ def create_app(
 			set(regulator.repository.getAcknowledgedNotifications())
 			if regulator.repository is not None
 			else acknowledgedNotifications
+		)
+		received = (
+			set(regulator.repository.getReceivedNotifications())
+			if regulator.repository is not None
+			else receivedNotifications
 		)
 		return [
 			{
@@ -415,9 +498,40 @@ def create_app(
 				"sentAt": update.timestamp,
 				"status": update.status.value,
 				"acknowledged": update.updateId in acknowledged,
+				"received": update.updateId in received,
+				"recipientCrewId": update.crewId,
 			}
 			for update in updates
+			if update.updateType is UpdateType.ASSIGNMENT
+			and (crewId is None or update.crewId == crewId)
 		]
+
+	@app.post("/api/notifications/receipts")
+	def record_notification_receipts(
+		request: ReceiptRequest,
+		authorization: str | None = Header(default=None),
+	) -> dict[str, bool]:
+		requireMutationAuthorization("grounds_crew", authorization)
+		updates = (
+			regulator.repository.getGateUpdates()
+			if regulator.repository is not None
+			else tuple(regulator.gateUpdates)
+		)
+		byId = {update.updateId: update for update in updates
+		        if update.updateType is UpdateType.ASSIGNMENT}
+		for notificationId in request.notificationIds:
+			update = byId.get(notificationId)
+			if update is None:
+				raise HTTPException(status_code=404, detail="Notification not found")
+			if update.crewId != request.crewId:
+				raise HTTPException(status_code=403, detail="Notification is assigned to another crew")
+		receivedAt = datetime.now(timezone.utc)
+		for notificationId in set(request.notificationIds):
+			if regulator.repository is not None:
+				regulator.repository.saveNotificationReceipt(notificationId, request.crewId, receivedAt)
+			else:
+				receivedNotifications.add(notificationId)
+		return {"received": True}
 
 	@app.get("/api/notifications/acknowledgements")
 	def get_notification_acknowledgements() -> list[str]:
@@ -436,13 +550,48 @@ def create_app(
 			raise HTTPException(status_code=422, detail="Crew ID must be positive")
 		if not request.checklist.strip():
 			raise HTTPException(status_code=422, detail="Checklist is required")
-		groundCrewReadiness[crewId] = True
+		recordedAt = datetime.now(timezone.utc)
 		if regulator.repository is not None:
-			regulator.repository.saveGroundsCrewReadiness(
+			saved = regulator.repository.saveGroundsCrewReadiness(
 				crewId,
 				request.checklist,
-				datetime.now(timezone.utc),
+				recordedAt,
+				request.notificationId,
 			)
+			if not saved:
+				raise HTTPException(status_code=409, detail="This crew assignment is no longer active")
+		else:
+			with regulator._lock:
+				message = f"Crew {crewId} reports departure readiness."
+				if request.notificationId is not None:
+					update = next(
+						(item for item in reversed(regulator.gateUpdates)
+						 if item.updateId == request.notificationId and item.updateType is UpdateType.ASSIGNMENT),
+						None,
+					)
+					latest = next(
+						(item for item in reversed(regulator.gateUpdates)
+						 if update is not None and item.flightId == update.flightId
+						 and item.gateId == update.gateId and item.updateType is UpdateType.ASSIGNMENT),
+						None,
+					)
+					gate = regulator.gates.get(update.gateId) if update is not None else None
+					if (update is None or update.crewId != crewId or latest is not update
+							or gate is None or gate.currentFlight != update.flightId):
+						raise HTTPException(status_code=409, detail="This crew assignment is no longer active")
+					message = (
+						f"Crew {crewId} reports departure readiness for flight {update.flightId}, "
+						f"terminal {update.terminal}, gate {update.gateId}."
+					)
+				for recipient in ("flight_control", "flight_deck"):
+					inMemoryAlerts.append({
+						"alertId": str(uuid4()),
+						"recipient": recipient,
+						"kind": "readiness",
+						"message": message,
+						"createdAt": recordedAt.isoformat(),
+					})
+		groundCrewReadiness[crewId] = True
 		return {
 			"crewId": crewId,
 			"ready": True,
@@ -470,6 +619,21 @@ def create_app(
 			if groundCrewReadiness[crewId]
 		]
 
+	@app.get("/api/alerts")
+	def get_alerts(
+		recipient: Literal["flight_control", "flight_deck"],
+	) -> list[dict[str, str]]:
+		if regulator.repository is not None:
+			return [
+				{"alertId": alertId, "kind": kind, "message": message, "createdAt": createdAt}
+				for alertId, kind, message, createdAt
+				in regulator.repository.getAlerts(recipient)
+			]
+		return [
+			{key: value for key, value in alert.items() if key != "recipient"}
+			for alert in inMemoryAlerts if alert["recipient"] == recipient
+		]
+
 	@app.post("/api/flight-deck/{flightId}/ready")
 	def record_flight_deck_ready(
 		flightId: str,
@@ -478,6 +642,30 @@ def create_app(
 			raise HTTPException(status_code=404, detail="Flight not found")
 		flightDeckReadiness.add(flightId)
 		return {"flightNumber": flightId, "ready": True}
+
+	@app.post("/api/flight-deck/{flightId}/approaching")
+	def record_approach(
+		flightId: str,
+		authorization: str | None = Header(default=None),
+	) -> dict[str, str]:
+		requireMutationAuthorization("flight_deck", authorization)
+		regulator.syncAssignments()
+		flight = regulator.flights.get(flightId)
+		if flight is None:
+			raise HTTPException(status_code=404, detail="Flight not found")
+		if flight.status is FlightStatus.DEPARTED:
+			raise HTTPException(status_code=409, detail="Flight has already departed")
+		createdAt = datetime.now(timezone.utc)
+		alertId = str(uuid4())
+		message = f"Flight {flightId} reports approaching the airport."
+		if regulator.repository is not None:
+			regulator.repository.saveAlert(alertId, "flight_control", "approaching", message, createdAt)
+		else:
+			inMemoryAlerts.append({
+				"alertId": alertId, "recipient": "flight_control", "kind": "approaching",
+				"message": message, "createdAt": createdAt.isoformat(),
+			})
+		return {"flightNumber": flightId, "status": "Approaching"}
 
 	@app.get("/api/flight-deck/readiness")
 	def get_flight_deck_readiness() -> list[str]:
@@ -533,6 +721,7 @@ app = create_app(
 		Gate("A1", GateStatus.AVAILABLE, "1"),
 		Gate("B2", GateStatus.AVAILABLE, "2"),
 		Gate("C3", GateStatus.AVAILABLE, "3"),
+		Gate("D4", GateStatus.MAINTENANCE, "4"),
 	]
 	if os.getenv("GATE_DEMO_MODE") == "1"
 	else [],
@@ -562,10 +751,12 @@ app = create_app(
 	apiTokens={
 		"flight_control": os.getenv("FLIGHT_CONTROL_API_TOKEN"),
 		"grounds_crew": os.getenv("GROUNDS_CREW_API_TOKEN"),
+		"flight_deck": os.getenv("FLIGHT_DECK_API_TOKEN"),
 		"schedule_system": os.getenv("SCHEDULE_SYSTEM_API_TOKEN"),
 	}
 	if os.getenv("FLIGHT_CONTROL_API_TOKEN")
 	or os.getenv("GROUNDS_CREW_API_TOKEN")
+	or os.getenv("FLIGHT_DECK_API_TOKEN")
 	or os.getenv("SCHEDULE_SYSTEM_API_TOKEN")
 	else None,
 )

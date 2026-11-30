@@ -1,6 +1,3 @@
-from main import (
-	GateAssignmentService,
-	FlightOperationsService,
-	ExternalIntegrationGateway,
-	NotificationDeliveryAdapter,
-)
+from external_integration_gateway.gateway import ExternalIntegrationGateway, NotificationDeliveryAdapter
+from flight_operations_service.service import FlightOperationsService
+from gate_assignment_service.service import GateAssignmentService

@@ -1,6 +1,10 @@
-/.env.postgres
-gate-management.sqlite3
+/.env
+/.env.*
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 venv/
+.venv/
 __pycache__/
 *.py[cod]
 backups/

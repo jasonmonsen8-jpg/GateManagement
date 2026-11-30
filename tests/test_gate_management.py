@@ -21,7 +21,6 @@ from main import (
 	NotificationDeliveryAdapter,
 	GateAssignmentService,
 	FlightOperationsService,
-	PostgreSQLRepository,
 	ReadinessManager,
 	UpdateStatus,
 )
@@ -90,6 +89,26 @@ def test_fr4_available_gate_assignment_updates_flight_and_gate() -> None:
 	assert len(notifications) == 1
 
 
+@pytest.mark.parametrize(
+	"offset, expected",
+	[
+		(timedelta(minutes=-30, microseconds=-1), AssignmentResult.OUTSIDE_ARRIVAL_WINDOW),
+		(timedelta(minutes=-30), AssignmentResult.ACCEPTED),
+		(timedelta(), AssignmentResult.ACCEPTED),
+		(timedelta(microseconds=1), AssignmentResult.OUTSIDE_ARRIVAL_WINDOW),
+	],
+)
+def test_assignment_arrival_window_boundaries(offset: timedelta, expected: AssignmentResult) -> None:
+	flight = make_flight()
+	gate = make_gate()
+	regulator = GateRegulator(gates=[gate], flights=[flight])
+	result = regulator.assignFlight(
+		flight.flightNumber, gate.gateNumber, flight.scheduledArrival + offset
+	)
+	assert result is expected
+	assert (gate.gateStatus is GateStatus.OCCUPIED) == (expected is AssignmentResult.ACCEPTED)
+
+
 def test_fr2_incoming_notification_payload_contains_required_values() -> None:
 	flight = make_flight()
 	gate = make_gate(gate_number="A1", terminal="1")
@@ -100,22 +119,27 @@ def test_fr2_incoming_notification_payload_contains_required_values() -> None:
 		notifyGroundsCrew=lambda update: notifications.append(update) or True,
 	)
 
-	regulator.assignFlight(flight.flightNumber, gate.gateNumber, utc_now())
+	regulator.assignFlight(flight.flightNumber, gate.gateNumber, utc_now(), crewId=7)
 
 	payload = notifications[0].getNotificationPayload()
 	assert payload["flightNumber"] == flight.flightNumber
 	assert payload["terminal"] == gate.gateTerminal
 	assert payload["gate"] == gate.gateNumber
 	assert payload["eta"] == flight.scheduledArrival
+	assert payload["recipientCrewId"] == 7
+	assert payload["notificationId"] == notifications[0].updateId
+	assert payload["sentAt"] == notifications[0].timestamp
+	assert payload["status"] == "Succeeded"
+	assert payload["acknowledged"] is False
 
 
-def test_fr2_incoming_notification_delivered_within_15_seconds() -> None:
+def test_fr2_incoming_notification_delivered_within_five_seconds() -> None:
 	flight = make_flight()
 	gate = make_gate()
 	deliveries = []
 
 	def deliver(update: object) -> bool:
-		delivered_at = update.timestamp + timedelta(seconds=14)
+		delivered_at = update.timestamp + timedelta(seconds=4)
 		deliveries.append(delivered_at)
 		update.deliveredAt = delivered_at
 		return True
@@ -134,15 +158,15 @@ def test_fr2_incoming_notification_delivered_within_15_seconds() -> None:
 
 	assert result is AssignmentResult.ACCEPTED
 	update = regulator.gateUpdates[0]
-	assert update.deliveredAt - update.timestamp <= timedelta(seconds=15)
+	assert update.deliveredAt - update.timestamp <= timedelta(seconds=5)
 
 
-def test_fr2_incoming_notification_over_15_seconds_is_failed() -> None:
+def test_fr2_incoming_notification_over_five_seconds_is_failed() -> None:
 	flight = make_flight()
 	gate = make_gate()
 
 	def deliver(update: object) -> bool:
-		delivered_at = update.timestamp + timedelta(seconds=16)
+		delivered_at = update.timestamp + timedelta(seconds=6)
 		update.deliveredAt = delivered_at
 		return True
 
@@ -158,9 +182,9 @@ def test_fr2_incoming_notification_over_15_seconds_is_failed() -> None:
 		utc_now(),
 	)
 
-	assert result is AssignmentResult.FAILED
+	assert result is AssignmentResult.NOTIFICATION_FAILED
 	update = regulator.gateUpdates[0]
-	assert update.deliveredAt - update.timestamp > timedelta(seconds=15)
+	assert update.deliveredAt - update.timestamp > timedelta(seconds=5)
 
 
 @pytest.mark.parametrize(
@@ -214,6 +238,84 @@ def test_fr5_concurrent_assignments_allow_exactly_one_success() -> None:
 	assert gate.gateStatus is GateStatus.OCCUPIED
 
 
+def test_persistent_concurrent_assignments_across_regulators(tmp_path) -> None:
+	path = tmp_path / "concurrent.sqlite3"
+	regulators = [
+		GateRegulator(
+			gates=[make_gate()],
+			flights=[make_flight(flight_id)],
+			repository=DatabaseRepository(path),
+		)
+		for flight_id in ("WL101", "WL202")
+	]
+	with ThreadPoolExecutor(max_workers=2) as executor:
+		results = list(executor.map(
+			lambda item: item[1].assignFlight(
+				("WL101", "WL202")[item[0]], "A1", utc_now()
+			),
+			enumerate(regulators),
+		))
+	assert results.count(AssignmentResult.ACCEPTED) == 1
+	assert results.count(AssignmentResult.FAILED) == 1
+	assert len(DatabaseRepository(path).getAssignments()) == 1
+
+
+def test_concurrent_departure_and_reassignment_preserve_gate_state(tmp_path) -> None:
+	from threading import Barrier
+
+	path = tmp_path / "departure-race.sqlite3"
+	regulators = [
+		GateRegulator(
+			gates=[make_gate("A1"), make_gate("B2", terminal="2")],
+			flights=[make_flight()],
+			repository=DatabaseRepository(path),
+		)
+		for _ in range(2)
+	]
+	assert regulators[0].assignFlight("WL101", "A1", utc_now()) is AssignmentResult.ACCEPTED
+	barrier = Barrier(2)
+
+	def depart():
+		barrier.wait()
+		return regulators[0].departFlight("WL101", "A1", utc_now())
+
+	def reassign():
+		barrier.wait()
+		return regulators[1].assignFlight("WL101", "B2", utc_now())
+
+	with ThreadPoolExecutor(max_workers=2) as executor:
+		departure = executor.submit(depart)
+		assignment = executor.submit(reassign)
+		departed, assigned = departure.result(), assignment.result()
+
+	repository = DatabaseRepository(path)
+	if departed:
+		assert assigned is not AssignmentResult.ACCEPTED
+		assert repository.getAssignments() == ()
+		assert repository.getDepartedFlights() == ("WL101",)
+	else:
+		assert assigned is AssignmentResult.ACCEPTED
+		assert repository.getAssignments() == (("B2", "WL101", "2"),)
+		assert repository.getDepartedFlights() == ()
+
+
+def test_assignment_storage_error_does_not_change_flight_or_gate(tmp_path, monkeypatch) -> None:
+	repository = DatabaseRepository(tmp_path / "failure.sqlite3")
+	flight = make_flight()
+	gate = make_gate()
+	regulator = GateRegulator(gates=[gate], flights=[flight], repository=repository)
+
+	def fail(_update):
+		raise RuntimeError("storage unavailable")
+
+	monkeypatch.setattr(repository, "saveAssignment", fail)
+	with pytest.raises(RuntimeError, match="storage unavailable"):
+		regulator.assignFlight(flight.flightNumber, gate.gateNumber, utc_now())
+	assert flight.status is FlightStatus.SCHEDULED
+	assert flight.assignedGateId is None
+	assert gate.gateStatus is GateStatus.AVAILABLE
+
+
 def test_fr1_public_schedule_contains_terminal_and_gate_after_assignment() -> None:
 	flight = make_flight()
 	gate = make_gate(gate_number="A1", terminal="1")
@@ -246,7 +348,7 @@ def test_us3_grounds_crew_can_acknowledge_arrival() -> None:
 		readinessManager=readiness,
 	)
 
-	assert crew.readinessManager.acknowledgeArrival()
+	assert crew.acknowledgeArrival()
 	assert crew.readinessManager._arrivalAcknowledged
 
 
@@ -265,10 +367,12 @@ def test_fr3_readiness_signal_reaches_flight_deck_and_flight_control() -> None:
 		notifyFlightControl=lambda message: recipients.append(("flight_control", message)) or True,
 	)
 
-	crew.recordGroundCrewReadiness()
-	crew.recordFlightDeckReadiness()
+	assert crew.signalReadiness()
+	readiness.recordFlightDeckReadiness()
 
-	assert crew.signalDepartureReady()
+	assert readiness.signalDepartureReady(
+		crew.crewId, crew.notifyFlightDeck, crew.notifyFlightControl,
+	)
 	assert {recipient for recipient, _message in recipients} == {
 		"flight_deck",
 		"flight_control",
@@ -543,6 +647,47 @@ def test_nfr3_gate_activity_record_remains_retained_before_deletion_window() -> 
 	assert record in regulator.getRetainedGateActivity(as_of)
 
 
+def test_gate_activity_older_than_five_years_survives_database_recreation(tmp_path) -> None:
+	from main import GateUpdate
+
+	path = tmp_path / "retention.sqlite3"
+	record = GateUpdate.createUpdate("WL101", "A1", "1")
+	record.timestamp = utc_now() - timedelta(days=6 * 366)
+	assert DatabaseRepository(path).saveGateUpdate(record)
+
+	reloaded = GateRegulator(gates=[], flights=[], repository=DatabaseRepository(path))
+	assert reloaded.isGateActivityRetained(record, utc_now())
+	assert reloaded.getRetainedGateActivity(utc_now())[0].updateId == record.updateId
+
+
+def test_existing_sqlite_gate_updates_are_preserved_when_adding_crew_id(tmp_path) -> None:
+	import sqlite3
+	from main import GateUpdate
+
+	path = tmp_path / "legacy.sqlite3"
+	now = utc_now()
+	with sqlite3.connect(path) as connection:
+		connection.execute("""
+			CREATE TABLE gate_updates (
+				update_id TEXT PRIMARY KEY, previous_gate_id TEXT NOT NULL,
+				timestamp TEXT NOT NULL, update_type TEXT NOT NULL, status TEXT NOT NULL,
+				flight_id TEXT NOT NULL, gate_id TEXT NOT NULL, terminal TEXT NOT NULL,
+				eta TEXT, delivered_at TEXT
+			)
+		""")
+		connection.execute(
+			"INSERT INTO gate_updates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			("legacy", "", now.isoformat(), "Assignment", "Succeeded", "WL101", "A1", "1", None, None),
+		)
+	repository = DatabaseRepository(path)
+	legacy = repository.getGateUpdates()[0]
+	assert legacy.updateId == "legacy"
+	assert legacy.crewId is None
+	new = GateUpdate.createUpdate("WL202", "B2", "2", crewId=7)
+	assert repository.saveGateUpdate(new)
+	assert DatabaseRepository(path).getGateUpdates()[-1].crewId == 7
+
+
 def test_unknown_flight_assignment_is_rejected() -> None:
 	flight = make_flight()
 	gate = make_gate()
@@ -605,7 +750,7 @@ def test_no_alternate_gate_selection_callback_is_rejected() -> None:
 	) is AssignmentResult.FAILED
 
 
-def test_notification_callback_exception_fails_assignment() -> None:
+def test_notification_callback_exception_keeps_assignment() -> None:
 	flight = make_flight()
 	gate = make_gate()
 
@@ -622,7 +767,8 @@ def test_notification_callback_exception_fails_assignment() -> None:
 		flight.flightNumber,
 		gate.gateNumber,
 		utc_now(),
-	) is AssignmentResult.FAILED
+	) is AssignmentResult.NOTIFICATION_FAILED
+	assert gate.currentFlight == flight.flightNumber
 
 
 def test_gate_update_details_include_assignment_values() -> None:
@@ -923,7 +1069,7 @@ def test_assignment_cancels_notification_future_that_exceeds_wait() -> None:
 		flight.flightNumber,
 		gate.gateNumber,
 		utc_now(),
-	) is AssignmentResult.FAILED
+	) is AssignmentResult.NOTIFICATION_FAILED
 
 
 def test_database_repository_persists_and_reloads_gate_updates(tmp_path) -> None:
@@ -983,71 +1129,6 @@ def test_gate_regulator_persists_assignment_history(tmp_path) -> None:
 	assert reloaded[0].status is UpdateStatus.SUCCEEDED
 
 
-def test_postgresql_repository_persists_and_reloads_gate_updates() -> None:
-	import os
-	from pathlib import Path
-
-	env_file = Path(__file__).resolve().parents[1] / ".env.postgres"
-	if not env_file.exists():
-		pytest.skip("PostgreSQL local credentials are not configured")
-
-	values = {
-		line.split("=", 1)[0]: line.split("=", 1)[1]
-		for line in env_file.read_text(encoding="ascii").splitlines()
-		if "=" in line
-	}
-	connection_string = (
-		f"host=127.0.0.1 port={values['POSTGRES_PORT']} "
-		f"dbname={values['POSTGRES_DB']} "
-		f"user={values['POSTGRES_USER']} "
-		f"password={values['POSTGRES_PASSWORD']}"
-	)
-	repository = PostgreSQLRepository(connection_string)
-	repository.clearGateUpdatesForTest()
-	update = __import__("main").GateUpdate.createUpdate("PG101", "A1", "1")
-
-	assert repository.saveGateUpdate(update)
-	reloaded = repository.getGateUpdates()
-	assert len(reloaded) == 1
-	assert reloaded[0].updateId == update.updateId
-	assert not repository.saveGateUpdate(update)
-
-
-def test_postgresql_repository_persists_acknowledgement_and_readiness() -> None:
-	from pathlib import Path
-
-	env_file = Path(__file__).resolve().parents[1] / ".env.postgres"
-	if not env_file.exists():
-		pytest.skip("PostgreSQL local credentials are not configured")
-
-	values = {
-		line.split("=", 1)[0]: line.split("=", 1)[1]
-		for line in env_file.read_text(encoding="ascii").splitlines()
-		if "=" in line
-	}
-	connection_string = (
-		f"host=127.0.0.1 port={values['POSTGRES_PORT']} "
-		f"dbname={values['POSTGRES_DB']} "
-		f"user={values['POSTGRES_USER']} "
-		f"password={values['POSTGRES_PASSWORD']}"
-	)
-	repository = PostgreSQLRepository(connection_string)
-	now = utc_now()
-
-	assert repository.saveNotificationAcknowledgement(
-		"PG-NOTIFICATION",
-		7,
-		now,
-	)
-	assert repository.saveGroundsCrewReadiness(
-		7,
-		"deboarding complete",
-		now,
-	)
-	assert "PG-NOTIFICATION" in repository.getAcknowledgedNotifications()
-	assert repository.getGroundsCrewReadiness()[0][0] == 7
-
-
 def test_database_repository_persists_notification_acknowledgement(tmp_path) -> None:
 	database_path = tmp_path / "gate-management.sqlite3"
 	repository = DatabaseRepository(database_path)
@@ -1076,6 +1157,74 @@ def test_database_repository_persists_grounds_crew_readiness(tmp_path) -> None:
 
 	reloaded = DatabaseRepository(database_path).getGroundsCrewReadiness()
 	assert reloaded == ((7, "deboarding complete", recorded_at.isoformat()),)
+
+
+def test_existing_readiness_table_is_migrated_without_losing_records(tmp_path) -> None:
+	import sqlite3
+
+	database_path = tmp_path / "existing.sqlite3"
+	with sqlite3.connect(database_path) as connection:
+		connection.execute(
+			"CREATE TABLE grounds_crew_readiness (crew_id INTEGER PRIMARY KEY, checklist TEXT NOT NULL, recorded_at TEXT NOT NULL)"
+		)
+		connection.execute(
+			"INSERT INTO grounds_crew_readiness VALUES (?, ?, ?)",
+			(7, "Ready", "2026-01-01T00:00:00+00:00"),
+		)
+	repository = DatabaseRepository(database_path)
+	assert repository.getGroundsCrewReadiness() == ((7, "Ready", "2026-01-01T00:00:00+00:00"),)
+	with repository._connect() as connection:
+		assert connection.execute("SELECT notification_id FROM grounds_crew_readiness").fetchone() == (None,)
+
+
+def test_sqlite_backup_and_restore_preserve_history_without_overwriting(tmp_path) -> None:
+	from main import GateUpdate
+	from sqlite_backup import copy_database
+
+	source = tmp_path / "source.sqlite3"
+	backup = tmp_path / "backup.sqlite3"
+	restored = tmp_path / "restored.sqlite3"
+	repository = DatabaseRepository(source)
+	update = GateUpdate.createUpdate("WL101", "A1", "1")
+	assert repository.saveGateUpdate(update)
+	copy_database(source, backup)
+	copy_database(backup, restored)
+	assert DatabaseRepository(restored).getGateUpdates()[0].updateId == update.updateId
+	with pytest.raises(FileExistsError):
+		copy_database(source, backup)
+	assert DatabaseRepository(backup).getGateUpdates()[0].updateId == update.updateId
+
+
+def test_sqlite_backup_rejects_missing_or_invalid_source(tmp_path) -> None:
+	import sqlite3
+	from sqlite_backup import copy_database
+
+	destination = tmp_path / "backup.sqlite3"
+	with pytest.raises(sqlite3.OperationalError):
+		copy_database(tmp_path / "missing.sqlite3", destination)
+	assert not destination.exists()
+	invalid = tmp_path / "invalid.sqlite3"
+	invalid.write_text("not a database", encoding="utf-8")
+	with pytest.raises(sqlite3.DatabaseError):
+		copy_database(invalid, destination)
+	assert not destination.exists()
+
+
+def test_sqlite_backup_cli_copies_the_requested_database(tmp_path) -> None:
+	from pathlib import Path
+	import subprocess
+	import sys
+	from main import GateUpdate
+
+	source = tmp_path / "gate-management.sqlite3"
+	update = GateUpdate.createUpdate("WL101", "A1", "1")
+	assert DatabaseRepository(source).saveGateUpdate(update)
+	script = Path(__file__).resolve().parent.parent / "sqlite_backup.py"
+	subprocess.run(
+		[sys.executable, str(script), source.name, "backup.sqlite3"],
+		cwd=tmp_path, check=True, capture_output=True, text=True,
+	)
+	assert DatabaseRepository(tmp_path / "backup.sqlite3").getGateUpdates()[0].updateId == update.updateId
 
 
 def test_gate_assignment_service_assigns_available_gate() -> None:
@@ -1157,7 +1306,7 @@ def test_notification_delivery_adapter_posts_payload_to_webhook() -> None:
 	thread = Thread(target=server.serve_forever, daemon=True)
 	thread.start()
 	try:
-		update = __import__("main").GateUpdate.createUpdate("WL101", "A1", "1")
+		update = __import__("main").GateUpdate.createUpdate("WL101", "A1", "1", crewId=7)
 		adapter = NotificationDeliveryAdapter(
 			f"http://127.0.0.1:{server.server_port}/notifications"
 		)
@@ -1169,6 +1318,8 @@ def test_notification_delivery_adapter_posts_payload_to_webhook() -> None:
 
 	assert received["payload"]["flightNumber"] == "WL101"
 	assert received["payload"]["gate"] == "A1"
+	assert received["payload"]["recipientCrewId"] == 7
+	assert received["payload"]["notificationId"] == update.updateId
 	assert received["contentType"] == "application/json"
 
 

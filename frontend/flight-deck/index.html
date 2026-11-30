@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Westlake Flight Deck</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 3rem auto; padding: 0 1rem; }
+      li { margin-bottom: 1rem; }
+      #error { color: #a00000; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Flight Deck</h1>
+      <h2>Report approaching airport</h2>
+      <label for="flight">Flight</label>
+      <select id="flight"><option value="">Select a flight</option></select>
+      <button id="approach" type="button" disabled>Report approaching</button>
+      <p id="approach-result" role="status"></p>
+      <p id="flight-error" role="alert"></p>
+      <h2>Notifications</h2>
+      <p id="error" role="alert"></p>
+      <ul id="alerts"></ul>
+    </main>
+    <script>
+      let alertsLoading = false
+      let flightsLoading = false
+      let approachSending = false
+      let flightSnapshot = ''
+      const flight = document.querySelector('#flight')
+      const approach = document.querySelector('#approach')
+      const approachResult = document.querySelector('#approach-result')
+      const flightError = document.querySelector('#flight-error')
+      async function loadFlights() {
+        if (flightsLoading) return
+        flightsLoading = true
+        try {
+          const response = await fetch('/api/schedule')
+          if (!response.ok) throw new Error(`Flight request failed (${response.status})`)
+          const flights = await response.json()
+          const available = flights.filter((item) => item.status !== 'Departed').map((item) => item.flightNumber)
+          const snapshot = JSON.stringify(available)
+          if (snapshot !== flightSnapshot) {
+            const selected = flight.value
+            flight.replaceChildren(new Option('Select a flight', ''))
+            for (const number of available) flight.add(new Option(number, number))
+            flight.value = selected
+            flightSnapshot = snapshot
+          }
+          flightError.textContent = ''
+          approach.disabled = !flight.value || approachSending
+        } catch (reason) {
+          approach.disabled = true
+          flightError.textContent = reason instanceof Error ? reason.message : 'Unable to load flights.'
+        } finally {
+          flightsLoading = false
+        }
+      }
+      flight.addEventListener('change', () => { approach.disabled = !flight.value || approachSending })
+      approach.addEventListener('click', async () => {
+        const selected = flight.value
+        if (!selected) return
+        approachSending = true
+        approach.disabled = true
+        try {
+          const response = await fetch(`/api/flight-deck/${encodeURIComponent(selected)}/approaching`, { method: 'POST' })
+          const result = await response.json()
+          if (!response.ok) throw new Error(result.detail || 'Unable to report approach.')
+          approachResult.textContent = `Approach reported for ${selected}.`
+        } catch (reason) {
+          approachResult.textContent = reason instanceof Error ? reason.message : 'Unable to report approach.'
+        } finally {
+          approachSending = false
+          approach.disabled = !flight.value
+        }
+      })
+      async function loadAlerts() {
+        if (alertsLoading) return
+        alertsLoading = true
+        const error = document.querySelector('#error')
+        try {
+          const response = await fetch('/api/alerts?recipient=flight_deck')
+          if (!response.ok) throw new Error(`Request failed (${response.status})`)
+          const alerts = await response.json()
+          const list = document.querySelector('#alerts')
+          list.replaceChildren()
+          if (alerts.length === 0) {
+            const item = document.createElement('li')
+            item.textContent = 'No notifications.'
+            list.append(item)
+          }
+          for (const alert of alerts) {
+            const item = document.createElement('li')
+            item.textContent = `${alert.message} (${new Date(alert.createdAt).toLocaleString()})`
+            list.append(item)
+          }
+          error.textContent = ''
+        } catch (reason) {
+          error.textContent = reason instanceof Error ? reason.message : 'Unable to load notifications.'
+        } finally {
+          alertsLoading = false
+        }
+      }
+      void loadFlights()
+      void loadAlerts()
+      window.setInterval(() => { void loadFlights(); void loadAlerts() }, 1000)
+    </script>
+  </body>
+</html>

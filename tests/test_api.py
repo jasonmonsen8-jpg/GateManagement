@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
+import pytest
 
 from api import create_app
 from main import DatabaseRepository, Flight, Gate, GateStatus
@@ -87,37 +88,15 @@ def test_health_endpoint_reports_sqlite_repository() -> None:
 	assert response.json()["database"] == "sqlite"
 
 
-def test_health_endpoint_reports_postgresql_repository() -> None:
-	from pathlib import Path
-	from main import PostgreSQLRepository
+def test_configured_repository_uses_sqlite_even_with_legacy_postgres_setting(tmp_path, monkeypatch) -> None:
+	from api import create_configured_repository
 
-	env_file = Path(__file__).resolve().parents[1] / ".env.postgres"
-	if not env_file.exists():
-		import pytest
-		pytest.skip("PostgreSQL local credentials are not configured")
-
-	values = {
-		line.split("=", 1)[0]: line.split("=", 1)[1]
-		for line in env_file.read_text(encoding="ascii").splitlines()
-		if "=" in line
-	}
-	connection_string = (
-		f"host=127.0.0.1 port={values['POSTGRES_PORT']} "
-		f"dbname={values['POSTGRES_DB']} "
-		f"user={values['POSTGRES_USER']} "
-		f"password={values['POSTGRES_PASSWORD']}"
-	)
-	app = create_app(
-		gates=[],
-		flights=[],
-		repository=PostgreSQLRepository(connection_string),
-	)
-
-	with TestClient(app) as client:
-		response = client.get("/health")
-
-	assert response.status_code == 200
-	assert response.json()["database"] == "postgresql"
+	path = tmp_path / "configured.sqlite3"
+	monkeypatch.setenv("GATE_POSTGRES_CONNECTION", "not-a-database")
+	monkeypatch.setenv("GATE_MANAGEMENT_DATABASE", str(path))
+	repository = create_configured_repository()
+	assert isinstance(repository, DatabaseRepository)
+	assert repository.databasePath == str(path)
 
 
 def test_valid_flight_control_jwt_can_assign_gate() -> None:
@@ -149,7 +128,7 @@ def test_valid_flight_control_jwt_can_assign_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -178,7 +157,7 @@ def test_expired_jwt_is_rejected() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -214,7 +193,7 @@ def test_wrong_role_jwt_is_rejected() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -278,7 +257,7 @@ def test_logout_revokes_static_bearer_token() -> None:
 		)
 		assignment = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": "Bearer flight-secret"},
 		)
 
@@ -396,7 +375,7 @@ def test_assignment_endpoint_accepts_available_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 
 	assert response.status_code == 200
@@ -415,7 +394,7 @@ def test_assignment_endpoint_rejects_unknown_flight() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "UNKNOWN"},
+			json={"flightNumber": "UNKNOWN", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 
 	assert response.status_code == 404
@@ -435,7 +414,7 @@ def test_assignment_endpoint_rejects_unknown_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/UNKNOWN/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 
 	assert response.status_code == 404
@@ -456,10 +435,297 @@ def test_assignment_endpoint_rejects_unavailable_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 
 	assert response.status_code == 409
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_maintenance_conflict_alerts_flight_deck_and_allows_retry(tmp_path, persistent) -> None:
+	now = utc_now()
+	database_path = tmp_path / "maintenance.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.MAINTENANCE, "1"),
+			       Gate("B2", GateStatus.AVAILABLE, "2")],
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database_path) if persistent else None,
+		)
+
+	body = {"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1}
+	with TestClient(make_app()) as client:
+		response = client.post("/api/gates/A1/assign", json=body)
+		assert response.status_code == 409
+		assert "select another" in response.json()["detail"].lower()
+		assert client.get("/api/schedule").json()[0]["gateId"] is None
+		assert client.get("/api/notifications").json() == []
+		alerts = client.get("/api/alerts", params={"recipient": "flight_deck"}).json()
+		assert len(alerts) == 1
+		assert alerts[0]["kind"] == "gate_maintenance"
+		assert "WL101" in alerts[0]["message"] and "A1" in alerts[0]["message"]
+		assert client.get("/api/alerts", params={"recipient": "flight_control"}).json() == []
+		assert client.post("/api/gates/B2/assign", json=body).json()["status"] == "Accepted"
+
+	if persistent:
+		with TestClient(make_app()) as client:
+			alerts = client.get("/api/alerts", params={"recipient": "flight_deck"}).json()
+			assert len(alerts) == 1
+			assert alerts[0]["kind"] == "gate_maintenance"
+			assert client.get("/api/schedule").json()[0]["gateId"] == "B2"
+
+
+def test_unavailable_nonmaintenance_gate_does_not_send_maintenance_alert() -> None:
+	now = utc_now()
+	app = create_app(
+		gates=[Gate("A1", GateStatus.OCCUPIED, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+		repository=None,
+	)
+	with TestClient(app) as client:
+		response = client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		})
+		assert response.status_code == 409
+		assert client.get("/api/alerts", params={"recipient": "flight_deck"}).json() == []
+
+
+def test_outside_arrival_window_does_not_send_maintenance_alert() -> None:
+	now = utc_now()
+	app = create_app(
+		gates=[Gate("A1", GateStatus.MAINTENANCE, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=45), now + timedelta(hours=2))],
+		repository=None,
+	)
+	with TestClient(app) as client:
+		response = client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		})
+		assert response.status_code == 409
+		assert "30 minutes" in response.json()["detail"]
+		assert client.get("/api/alerts", params={"recipient": "flight_deck"}).json() == []
+
+
+def test_assignment_survives_restart_and_notification_failure(tmp_path, monkeypatch) -> None:
+	from main import NotificationDeliveryAdapter
+
+	monkeypatch.setattr(NotificationDeliveryAdapter, "deliver", lambda self, update: False)
+	database_path = tmp_path / "assignments.sqlite3"
+	now = utc_now()
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database_path),
+		)
+
+	with TestClient(make_app()) as client:
+		response = client.post("/api/gates/A1/assign", json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1})
+		assert response.status_code == 200
+		assert response.json()["status"] == "NotificationFailed"
+
+	with TestClient(make_app()) as client:
+		assert client.get("/api/gates/available").json() == []
+		assert client.get("/api/schedule").json()[0]["gateId"] == "A1"
+		assert client.post(
+			"/api/gates/A1/assign", json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1}
+		).status_code == 409
+
+
+def test_flight_deck_approach_alert_reaches_flight_control_and_persists(tmp_path) -> None:
+	now = utc_now()
+	database = tmp_path / "approach.sqlite3"
+
+	def make_app():
+		return create_app(
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database),
+		)
+
+	with TestClient(make_app()) as client:
+		assert client.post("/api/flight-deck/UNKNOWN/approaching").status_code == 404
+		assert client.post("/api/flight-deck/WL101/approaching").status_code == 200
+	with TestClient(make_app()) as client:
+		alerts = client.get("/api/alerts", params={"recipient": "flight_control"}).json()
+		assert len(alerts) == 1
+		assert alerts[0]["kind"] == "approaching"
+		assert "WL101" in alerts[0]["message"]
+
+
+def test_signal_endpoints_enforce_actor_roles() -> None:
+	now = utc_now()
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+		apiTokens={"flight_deck": "deck", "flight_control": "control"},
+	)
+	with TestClient(app) as client:
+		assert client.post("/api/flight-deck/WL101/approaching").status_code == 401
+		assert client.post("/api/flight-deck/WL101/approaching", headers={"Authorization": "Bearer control"}).status_code == 403
+		assert client.post("/api/flight-deck/WL101/approaching", headers={"Authorization": "Bearer deck"}).status_code == 200
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"},
+		                   headers={"Authorization": "Bearer deck"}).status_code == 403
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_departure_releases_gate_and_preserves_history(tmp_path, persistent) -> None:
+	now = utc_now()
+	database = tmp_path / "departure.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1"), Gate("B2", GateStatus.AVAILABLE, "2")],
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database) if persistent else None,
+		)
+
+	with TestClient(make_app()) as client:
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 409
+		assert client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		}).status_code == 200
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "B2"}).status_code == 409
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 200
+		assert client.get("/api/schedule").json()[0]["status"] == "Departed"
+		assert client.get("/api/schedule").json()[0]["gateId"] is None
+		assert {gate["gateNumber"] for gate in client.get("/api/gates/available").json()} == {"A1", "B2"}
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 409
+		assert client.post("/api/gates/B2/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		}).status_code == 409
+		assert len(client.get("/api/notifications").json()) == 1
+	if persistent:
+		with TestClient(make_app()) as client:
+			assert client.get("/api/schedule").json()[0]["status"] == "Departed"
+			assert {gate["gateNumber"] for gate in client.get("/api/gates/available").json()} == {"A1", "B2"}
+			assert len(client.get("/api/notifications").json()) == 1
+		updates = DatabaseRepository(database).getGateUpdates()
+		assert [update.updateType.value for update in updates] == ["Assignment", "StatusChange"]
+		assert updates[-1].gateId == "A1"
+
+
+def test_released_gate_can_be_assigned_to_another_flight(tmp_path) -> None:
+	now = utc_now()
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight(number, "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))
+		         for number in ("WL101", "WL202")],
+		repository=DatabaseRepository(tmp_path / "reuse.sqlite3"),
+	)
+	with TestClient(app) as client:
+		body = {"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1}
+		assert client.post("/api/gates/A1/assign", json=body).status_code == 200
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 200
+		body["flightNumber"] = "WL202"
+		assert client.post("/api/gates/A1/assign", json=body).status_code == 200
+		schedule = {flight["flightNumber"]: flight for flight in client.get("/api/schedule").json()}
+		assert schedule["WL101"]["status"] == "Departed"
+		assert schedule["WL202"]["gateId"] == "A1"
+
+
+def test_departure_storage_failure_rolls_back_gate_release(tmp_path) -> None:
+	import sqlite3
+
+	now = utc_now()
+	database = tmp_path / "departure-failure.sqlite3"
+	repository = DatabaseRepository(database)
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+		repository=repository,
+	)
+	with TestClient(app) as client:
+		assert client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		}).status_code == 200
+		with sqlite3.connect(database) as connection:
+			connection.execute("""
+				CREATE TRIGGER reject_departure BEFORE INSERT ON flight_departures
+				BEGIN SELECT RAISE(ABORT, 'departure storage failed'); END
+			""")
+		with pytest.raises(sqlite3.IntegrityError):
+			client.post("/api/flights/WL101/departure", json={"gateId": "A1"})
+		assert client.get("/api/schedule").json()[0]["gateId"] == "A1"
+		assert client.get("/api/gates/available").json() == []
+		assert len(repository.getGateUpdates()) == 1
+
+
+def test_assignment_requires_landing_conditions_confirmation(tmp_path) -> None:
+	now = utc_now()
+	repository = DatabaseRepository(tmp_path / "confirmation.sqlite3")
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+		repository=repository,
+	)
+	with TestClient(app) as client:
+		for body in (
+			{"flightNumber": "WL101", "crewId": 1},
+			{"flightNumber": "WL101", "landingConditionsConfirmed": False, "crewId": 1},
+		):
+			response = client.post("/api/gates/A1/assign", json=body)
+			assert response.status_code == 400
+			assert "Confirm landing conditions" in response.json()["detail"]
+		assert client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": "yes", "crewId": 1,
+		}).status_code == 422
+	assert repository.getAssignments() == ()
+
+
+def test_assignment_notification_is_routed_to_selected_crew(tmp_path) -> None:
+	now = utc_now()
+	database = tmp_path / "crew.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database),
+		)
+
+	with TestClient(make_app()) as client:
+		for crew in (0, -1, "7"):
+			response = client.post("/api/gates/A1/assign", json={
+				"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": crew,
+			})
+			assert response.status_code == 422
+		response = client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7,
+		})
+		assert response.status_code == 200
+		assert client.get("/api/notifications", params={"crewId": 1}).json() == []
+		notifications = client.get("/api/notifications", params={"crewId": 7}).json()
+		assert len(notifications) == 1
+		assert notifications[0]["recipientCrewId"] == 7
+		notification_id = notifications[0]["notificationId"]
+		assert client.post(
+			f"/api/notifications/{notification_id}/acknowledge", json={"crewId": 1}
+		).status_code == 403
+		assert client.post(
+			f"/api/notifications/{notification_id}/acknowledge", json={"crewId": 7}
+		).status_code == 200
+	with TestClient(make_app()) as client:
+		assert client.get("/api/notifications", params={"crewId": 7}).json()[0]["acknowledged"]
+
+
+@pytest.mark.parametrize("minutes", [-1, 31])
+def test_assignment_rejects_arrivals_outside_preparation_window(minutes: int, tmp_path) -> None:
+	now = utc_now()
+	repository = DatabaseRepository(tmp_path / "window.sqlite3")
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", now + timedelta(minutes=minutes), now + timedelta(hours=2))],
+		repository=repository,
+	)
+	with TestClient(app) as client:
+		response = client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1,
+		})
+		assert response.status_code == 409
+		assert "30 minutes" in response.json()["detail"]
+	assert repository.getAssignments() == ()
 
 
 def test_acknowledge_endpoint_records_arrival() -> None:
@@ -543,6 +809,183 @@ def test_api_persists_readiness_across_app_instances(tmp_path) -> None:
 	assert second_app is not first_app
 
 
+def test_readiness_alerts_reach_both_inboxes_and_survive_restart(tmp_path) -> None:
+	database_path = tmp_path / "alerts.sqlite3"
+	with TestClient(create_app(repository=DatabaseRepository(database_path))) as client:
+		response = client.post(
+			"/api/grounds-crew/7/readiness", json={"checklist": "Ready"}
+		)
+		assert response.status_code == 200
+	with TestClient(create_app(repository=DatabaseRepository(database_path))) as client:
+		for recipient in ("flight_control", "flight_deck"):
+			alerts = client.get("/api/alerts", params={"recipient": recipient}).json()
+			assert len(alerts) == 1
+			assert alerts[0]["message"] == "Crew 7 reports departure readiness."
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_assignment_readiness_identifies_gate_and_rejects_stale_or_other_crew(tmp_path, persistent) -> None:
+	repository = DatabaseRepository(tmp_path / "readiness.sqlite3") if persistent else None
+	flight = Flight(
+		flightNumber="WL101", origin="SLC",
+		scheduledArrival=utc_now() + timedelta(minutes=15),
+		scheduledDeparture=utc_now() + timedelta(hours=2),
+	)
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1"), Gate("B2", GateStatus.AVAILABLE, "2")],
+		flights=[flight], repository=repository,
+	)
+	with TestClient(app) as client:
+		assignment = client.post(
+			"/api/gates/A1/assign",
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7},
+		)
+		assert assignment.status_code == 200
+		notification_id = client.get("/api/notifications", params={"crewId": 7}).json()[0]["notificationId"]
+		payload = {"checklist": "Ready", "notificationId": notification_id}
+		assert client.post("/api/grounds-crew/8/readiness", json=payload).status_code == 409
+		response = client.post("/api/grounds-crew/7/readiness", json=payload)
+		assert response.status_code == 200
+		for recipient in ("flight_control", "flight_deck"):
+			alerts = client.get("/api/alerts", params={"recipient": recipient}).json()
+			assert any("WL101" in alert["message"] and "A1" in alert["message"] for alert in alerts)
+		if repository is not None:
+			with repository._connect() as connection:
+				assert connection.execute(
+					"SELECT notification_id FROM grounds_crew_readiness WHERE crew_id = 7"
+				).fetchone() == (notification_id,)
+		assert client.post(
+			"/api/gates/B2/assign",
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7},
+		).status_code == 200
+		assert client.post("/api/grounds-crew/7/readiness", json=payload).status_code == 409
+		assert client.post("/api/grounds-crew/7/readiness", json={
+			"checklist": "Ready", "notificationId": "missing",
+		}).status_code == 409
+		current_id = client.get("/api/notifications", params={"crewId": 7}).json()[-1]["notificationId"]
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "B2"}).status_code == 200
+		assert client.post("/api/grounds-crew/7/readiness", json={
+			"checklist": "Ready", "notificationId": current_id,
+		}).status_code == 409
+
+
+def test_overdue_alert_distinguishes_receipt_from_acknowledgement(tmp_path) -> None:
+	from main import GateUpdate
+
+	repository = DatabaseRepository(tmp_path / "overdue.sqlite3")
+	now = utc_now()
+	overdue = GateUpdate.createUpdate("WL101", "A1", "1")
+	overdue.timestamp = now - timedelta(minutes=3)
+	overdue.deliveredAt = overdue.timestamp
+	received = GateUpdate.createUpdate("WL303", "C3", "3", crewId=1)
+	received.timestamp = overdue.timestamp
+	acknowledged = GateUpdate.createUpdate("WL202", "B2", "2")
+	acknowledged.timestamp = overdue.timestamp
+	repository.saveGateUpdate(overdue)
+	repository.saveGateUpdate(received)
+	repository.saveGateUpdate(acknowledged)
+	repository.saveNotificationReceipt(received.updateId, 1, now - timedelta(seconds=1))
+	repository.saveNotificationAcknowledgement(acknowledged.updateId, 1, now - timedelta(seconds=1))
+
+	repository.recordOverdueNotifications(now - timedelta(seconds=1))
+	assert repository.getAlerts("flight_control") == ()
+	repository.recordOverdueNotifications(now)
+	repository.recordOverdueNotifications(now)
+	alerts = DatabaseRepository(tmp_path / "overdue.sqlite3").getAlerts("flight_control")
+	assert len(alerts) == 1
+	assert alerts[0][1] == "unreceived"
+	assert "WL101" in alerts[0][2]
+	assert "Use manual follow-up." in alerts[0][2]
+
+
+def test_late_receipt_does_not_hide_missed_deadline(tmp_path) -> None:
+	from main import GateUpdate
+
+	repository = DatabaseRepository(tmp_path / "late-receipt.sqlite3")
+	now = utc_now()
+	update = GateUpdate.createUpdate("WL101", "A1", "1", crewId=1)
+	update.timestamp = now - timedelta(minutes=4)
+	repository.saveGateUpdate(update)
+	repository.saveNotificationReceipt(update.updateId, 1, now)
+	repository.recordOverdueNotifications(now)
+	assert repository.getAlerts("flight_control")[0][1] == "unreceived"
+
+
+def test_receipt_deadline_is_exact_to_the_microsecond(tmp_path) -> None:
+	from main import GateUpdate
+
+	repository = DatabaseRepository(tmp_path / "receipt-boundary.sqlite3")
+	now = utc_now()
+	timely = GateUpdate.createUpdate("WL101", "A1", "1", crewId=1)
+	late = GateUpdate.createUpdate("WL202", "B2", "2", crewId=1)
+	timely.timestamp = late.timestamp = now - timedelta(minutes=3)
+	repository.saveGateUpdate(timely)
+	repository.saveGateUpdate(late)
+	repository.saveNotificationReceipt(timely.updateId, 1, now)
+	repository.saveNotificationReceipt(late.updateId, 1, now + timedelta(microseconds=1))
+	repository.recordOverdueNotifications(now + timedelta(seconds=1))
+	alerts = repository.getAlerts("flight_control")
+	assert len(alerts) == 1
+	assert "WL202" in alerts[0][2]
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_page_receipts_are_crew_specific_and_persist_without_acknowledgement(tmp_path, persistent) -> None:
+	now = utc_now()
+	database = tmp_path / "receipts.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", now + timedelta(minutes=15), now + timedelta(hours=2))],
+			repository=DatabaseRepository(database) if persistent else None,
+		)
+
+	with TestClient(make_app()) as client:
+		client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7,
+		})
+		notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]
+		notification_id = notification["notificationId"]
+		assert not notification["received"]
+		body = {"crewId": 1, "notificationIds": [notification_id]}
+		assert client.post("/api/notifications/receipts", json=body).status_code == 403
+		body["crewId"] = 7
+		assert client.post("/api/notifications/receipts", json={
+			"crewId": 7, "notificationIds": [notification_id, "missing"],
+		}).status_code == 404
+		assert not client.get("/api/notifications", params={"crewId": 7}).json()[0]["received"]
+		assert client.post("/api/notifications/receipts", json=body).status_code == 200
+		assert client.post("/api/notifications/receipts", json=body).status_code == 200
+		notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]
+		assert notification["received"]
+		assert not notification["acknowledged"]
+	if persistent:
+		with TestClient(make_app()) as client:
+			notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]
+			assert notification["received"]
+			assert not notification["acknowledged"]
+
+
+def test_overdue_alert_is_created_by_application_startup(tmp_path) -> None:
+	from main import GateUpdate
+	from time import monotonic, sleep
+
+	repository = DatabaseRepository(tmp_path / "startup.sqlite3")
+	update = GateUpdate.createUpdate("WL101", "A1", "1")
+	update.timestamp = utc_now() - timedelta(minutes=4)
+	repository.saveGateUpdate(update)
+	with TestClient(create_app(repository=repository)) as client:
+		deadline = monotonic() + 3
+		while monotonic() < deadline:
+			alerts = client.get("/api/alerts", params={"recipient": "flight_control"}).json()
+			if alerts:
+				break
+			sleep(0.05)
+		assert len(alerts) == 1
+		assert alerts[0]["kind"] == "unreceived"
+
+
 def test_external_schedule_endpoint_accepts_valid_update() -> None:
 	now = utc_now()
 	flight = Flight(
@@ -575,6 +1018,36 @@ def test_external_schedule_endpoint_accepts_valid_update() -> None:
 
 	assert response.status_code == 200
 	assert response.json()["accepted"] is True
+
+
+def test_external_gate_update_is_persisted_without_creating_notification(tmp_path) -> None:
+	now = utc_now()
+	database = tmp_path / "external.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", now, now + timedelta(hours=2))],
+			repository=DatabaseRepository(database),
+		)
+
+	with TestClient(make_app()) as client:
+		response = client.post("/api/integrations/schedule-updates", json={
+			"flightNumber": "WL101",
+			"airline": "WL",
+			"origin": "SLC",
+			"destination": "DEN",
+			"scheduledArrival": now.isoformat(),
+			"scheduledDeparture": (now + timedelta(hours=2)).isoformat(),
+			"terminal": "1",
+			"gateId": "A1",
+			"updateTimestamp": now.isoformat(),
+		})
+		assert response.status_code == 200
+		assert client.get("/api/notifications").json() == []
+	with TestClient(make_app()) as client:
+		assert client.get("/api/schedule").json()[0]["gateId"] == "A1"
+		assert client.get("/api/gates/available").json() == []
 
 
 def test_external_schedule_endpoint_rejects_unknown_flight() -> None:
@@ -620,7 +1093,7 @@ def test_notification_queue_lists_persisted_gate_assignment(tmp_path) -> None:
 	with TestClient(app) as client:
 		assignment = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 		queue = client.get("/api/notifications")
 
@@ -677,7 +1150,7 @@ def test_mutation_requires_bearer_token_when_auth_is_configured() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 		)
 
 	assert response.status_code == 401
@@ -701,7 +1174,7 @@ def test_mutation_accepts_configured_bearer_token() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": "Bearer prototype-secret"},
 		)
 
@@ -726,7 +1199,7 @@ def test_flight_control_token_can_assign_gate_but_not_submit_schedule() -> None:
 	with TestClient(app) as client:
 		assignment = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": "Bearer flight-secret"},
 		)
 
@@ -754,7 +1227,7 @@ def test_ground_crew_token_cannot_assign_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": "Bearer grounds-secret"},
 		)
 
@@ -832,7 +1305,7 @@ def test_valid_rs256_oidc_token_can_assign_gate() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -867,7 +1340,7 @@ def test_rs256_oidc_token_rejects_wrong_issuer() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -902,7 +1375,7 @@ def test_rs256_oidc_token_rejects_wrong_audience() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 
@@ -937,7 +1410,7 @@ def test_rs256_oidc_token_rejects_wrong_role() -> None:
 	with TestClient(app) as client:
 		response = client.post(
 			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101"},
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
 			headers={"Authorization": f"Bearer {token}"},
 		)
 

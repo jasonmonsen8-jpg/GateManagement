@@ -52,6 +52,7 @@ h3 {
 }
 
 input,
+select,
 textarea,
 button {
   min-height: 42px;

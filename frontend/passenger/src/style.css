@@ -67,6 +67,16 @@ th {
   font-size: 0.85rem;
 }
 
+th button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: bold;
+  padding: 0;
+}
+
 .gate {
   font-weight: 800;
   color: #0b6b43;

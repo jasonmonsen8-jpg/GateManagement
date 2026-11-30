@@ -56,12 +56,12 @@ also view in-app readiness alerts.
    `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that terminal:
 
    ```sh
-   cd frontend
+   cd flight_control_ui
    cd passenger
    npm install
    npm run build
    cd ..
-   cd flight_control_ui
+   cd flight-control
    npm install
    npm run build
    cd ..
@@ -107,7 +107,7 @@ also view in-app readiness alerts.
    ```sh
    cd ~
    cd GateManagement
-   cd frontend
+   cd flight_control_ui
    cd passenger
    npm run dev
    ```
@@ -115,15 +115,15 @@ also view in-app readiness alerts.
    ```sh
    cd ~
    cd GateManagement
-   cd frontend
    cd flight_control_ui
+   cd flight-control
    npm run dev
    ```
 
    ```sh
    cd ~
    cd GateManagement
-   cd frontend
+   cd flight_control_ui
    cd grounds-crew
    npm run dev
    ```
@@ -211,7 +211,7 @@ the unfiltered API but do not appear in a crew-specific list.
   delivery adapters.
 - `common/`: types shared by the backend components. `main.py` and
   `gate_management/` preserve compatibility imports.
-- `frontend/passenger`, `frontend/flight_control_ui`, `frontend/grounds-crew`:
+- `flight_control_ui/passenger`, `flight_control_ui/flight-control`, `flight_control_ui/grounds-crew`:
   independent TypeScript/Vite applications. The unused `counter.ts` files and
   template assets are Vite scaffolding, not product features.
 - `frontend/flight-deck`: a simple static page served by FastAPI.

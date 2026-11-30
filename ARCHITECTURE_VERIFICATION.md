@@ -9,7 +9,7 @@
 ## Overall Result
 
 The prototype has folders named for the A3 backend components and
-`frontend/flight_control_ui` for Flight Control. A shared `common/` folder
+`flight_control_ui/flight-control` for Flight Control. A shared `common/` folder
 holds types used across components. `main.py` and `gate_management/` retain
 compatibility imports. Folder names largely follow the A3 package labels, but
 the diagram labels the repository `DatabaseRepository` while the folder is
@@ -35,7 +35,7 @@ available for compatibility. The original A2 PDF has not been modified.
 
 | A3 Component | Current Equivalent | Status |
 |---|---|---|
-| `FlightControlUI` | `frontend/flight_control_ui/` | Matched at UI level |
+| `FlightControlUI` | `flight_control_ui/flight-control/` | Matched at UI level |
 | `GateAssignmentService` | `gate_assignment_service/` | Matched at component level |
 | `FlightOperationsService` | `flight_operations_service/` | Matched at component level |
 | `ExternalIntegrationGateway` | `external_integration_gateway/` | Matched at component level |
@@ -47,7 +47,7 @@ available for compatibility. The original A2 PDF has not been modified.
 |---|---|
 | Logical view | Flight, Gate, Schedule, ReadinessManager, GroundsCrew, and GateUpdate domain classes exist |
 | Process view | Assignment and notification callbacks use futures/thread pools; HTTP requests use FastAPI |
-| Development view | Folder names largely follow the A3 package labels; the UI is nested under `frontend/`, the repository folder uses `database_repository`, `common/` contains shared types, and `api.py` wires components together. Flight Operations and the external gateway depend on the gate regulator rather than following all A3 dependency arrows. |
+| Development view | Folder names largely follow the A3 package labels; `flight_control_ui/` contains all frontend apps, the repository folder uses `database_repository`, `common/` contains shared types, and `api.py` wires components together. Flight Operations and the external gateway depend on the gate regulator rather than following all A3 dependency arrows. |
 | Physical view | FastAPI serves the local UI bundles and Flight Deck page; SQLite is local; external schedule and notification services are not live deployments |
 
 ## Updated Views for the Prototype
@@ -125,7 +125,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-  UI["frontend/flight_control_ui: FlightControlUI"] --> API["api.py: FastAPI"]
+  UI["flight_control_ui/flight-control: FlightControlUI"] --> API["api.py: FastAPI"]
   API --> Gate["gate_assignment_service"]
   API --> Flight["flight_operations_service"]
   API --> External["external_integration_gateway"]

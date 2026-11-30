@@ -133,8 +133,11 @@ also view in-app readiness alerts.
 
 ## Core Use Case Walkthrough
 
-With all four servers running, the demo seeds flight `WL101` (SLC to DEN),
-available gates `A1`, `B2`, and `C3`, and maintenance gate `D4` at API startup.
+With all four servers running, the demo seeds flights `WL101` (SLC to DEN),
+`WL202` (SLC to PHX), and `WL303` (SLC to LAS), available gates `A1`, `B2`,
+and `C3`, and maintenance gate `D4` at API startup. Use either additional
+flight to repeat the assignment and maintenance exception with a different
+flight; each flight can be assigned only until it has departed.
 
 1. Open [Flight Control](http://localhost:5174/flight-control/). Under **Prepare
    the assignment**, select gate `A1 — Terminal 1`, enter `1` for **Grounds
@@ -183,7 +186,7 @@ available gates `A1`, `B2`, and `C3`, and maintenance gate `D4` at API startup.
    The same flight cannot be assigned again after departure.
 
 Assignments require confirmed landing conditions and must occur from 30
-minutes before the scheduled arrival through the arrival time. The demo flight
+minutes before the scheduled arrival through the arrival time. Each demo flight
 is scheduled 30 minutes ahead when the API starts; if it is past arrival,
 restart the API before attempting an assignment.
 

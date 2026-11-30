@@ -1,78 +1,84 @@
 # Testing Report
 
-## Summary
+## Latest local verification
 
-- Test runner: pytest
-- Result: 106 tests passed
-- Domain and API suites: passing
-- Remaining warning: Starlette test-client deprecation for `httpx`
+After the assignment-specific readiness change on November 29, 2026:
 
-## Test Areas
+- On Windows, a clean local source snapshot installed the README's Python and
+  frontend dependencies, passed `pip check`, and built all three frontends.
+  The README walkthrough passed using its SQLite demo and Vite servers, including
+  the Swagger maintenance conflict and retry. This was not a fresh Git clone.
+- The backend was split into component folders while preserving the `main.py`
+  imports. The full Python suite passed: 142 tests and one Starlette/httpx
+  deprecation warning.
+- Fourteen focused readiness and SQLite migration tests passed, and the Grounds
+  Crew production build passed.
+- All 12 browser workflows passed against a fresh isolated demo database.
+  An earlier run exposed a test-order dependency after the readiness test
+  changed the active gate; the test was adjusted and the suite passed on rerun.
+- A focused local timing run measured 100/100 assignment-specific readiness
+  alerts on both recipient pages within five seconds. The broader schedule and
+  incoming-notification timing checks below were not repeated in this run.
+- SQLite backup and recovery tests use temporary databases and cover preserving
+  history, refusing an existing destination, and rejecting a missing or invalid
+  source. This does not establish a deployed backup schedule or five-year retention.
 
-| Area | Requirement | Verification |
-|---|---|---|
-| Public flight schedule | FR-1 | Tests flight number, airline, origin, destination, times, terminal, gate, and status |
-| Incoming notifications | FR-2 | Tests required payload fields, 14-second success, and 16-second failure |
-| Readiness notifications | FR-3 | Tests both recipients and a 100-event threshold sample |
-| Gate assignment | FR-4 | Tests available, occupied, maintenance, and alternate-gate behavior |
-| Atomic assignment | FR-5 | Tests concurrent assignment to one gate |
-| External schedule updates | FR-6 | Tests valid, invalid, stale, unknown-flight, unknown-gate, and invalid-terminal updates |
-| Notification failure | FR-7 | Tests before-timeout, acknowledgment, repeated-failure, and three-minute timeout behavior |
-| Latency | NFR-1 | Tests 1,000 schedule updates against a five-second completion threshold |
-| Retention | NFR-3 | Tests five-year and four-year gate activity fixtures |
-| SQLite persistence | FR-5, FR-7, NFR-3 | Tests assignment, acknowledgment, readiness, and reload behavior |
-| HTTP API | UC-1 | Tests health, schedule, gates, assignment, acknowledgment, readiness, notifications, and schedule integration |
-| TypeScript UI | US-1, US-3, US-4 | Tests Passenger, Flight Control, and Grounds Crew production routes |
-| Authorization | System security | Tests missing tokens, valid tokens, and role separation |
-| JWT authentication | System security | Tests valid HS256 role claims, expired JWTs, wrong roles, and required claims |
-| RS256 OIDC authentication | System security | Tests valid role/issuer/audience claims plus wrong issuer, audience, role, and expiry behavior |
-| PostgreSQL persistence | Database migration | Tests save, reload, duplicate rejection, and Docker PostgreSQL connectivity |
-| HTTP load benchmark | Performance | 100 `/health` requests at concurrency 10 completed with 100 successes; p95 0.4058 seconds |
-| Authenticated PostgreSQL load | Concurrency | 100 concurrent assignments: 1 accepted and 99 rejected after gate occupancy; 1.1231 seconds total |
-| PostgreSQL backup/restore | Recovery | Latest SQL dump restored into an isolated database; 3 gate update records verified |
-| Browser workflows | UC-1 | 6 Playwright tests cover all three UI routes, assignment propagation, acknowledgement, and readiness |
+On November 29, 2026, using Windows:
 
-## HTTP API Results
+- Python: 136 passed, 1 Starlette/httpx
+  deprecation warning.
+- A fresh Python virtual environment installed `requirements-dev.txt` without
+  the PostgreSQL driver; `pip check` and the full SQLite test suite passed.
+  An earlier concurrent run had one webhook-retry test failure; it passed both
+  in isolation and on the subsequent full run without competing workloads.
+- All three TypeScript production builds completed.
+- Twelve Playwright workflow tests passed against FastAPI-served builds and a
+  separate SQLite demo database, including passenger sorting, page receipt,
+  the maintenance conflict and retry, and the manual approach/departure signals.
+  The demo API reported SQLite even with a legacy PostgreSQL connection setting.
+  The README walkthrough was also previously exercised against the Vite
+  development servers. See the README for setup and commands.
+- In a separate local timing run during this verification, 1,000/1,000 schedule updates appeared on both
+  schedule boards within five seconds, 100/100 incoming notifications appeared
+  for the selected crew within five seconds, and 100/100 readiness alerts appeared
+  on both recipient pages within five seconds.
 
-The API tests verify:
+The application and tests use SQLite only. Tests use temporary databases rather
+than the demo database. Legacy PostgreSQL data and local configuration were
+not modified or imported.
 
-- `401` for missing configured bearer authentication
-- `403` for a valid token assigned to the wrong role
-- `404` for unknown flights or gates
-- `409` for unavailable gates or invalid/stale schedule updates
-- Successful assignment and persisted state behavior
+## Coverage and limitations
 
-## SQLite Persistence Results
+- Python tests cover schedule and gate behavior, concurrent SQLite assignment,
+  restart recovery, notification failure, page receipts, acknowledgements, readiness,
+  in-app alerts, authentication, and API responses. The maintenance test
+  verifies Flight Deck alerts survive a SQLite restart, a different gate can be
+  assigned, and departures release gates atomically while preserving history.
+- Playwright tests cover the three main interfaces, preserving an in-progress
+  selection, crew-specific assignment propagation, acknowledgement, readiness,
+  and readiness alerts in Flight Control and the Flight Deck page.
+- Timing tests use an isolated local SQLite API and browser pages, not an
+  external delivery service or a production network. The schedule timing test
+  checks the Passenger and Flight Control boards, not every possible consumer.
+- A SQLite test reloads a gate activity record dated over five years ago. The
+  application does not automatically delete this history, but the test does not
+  prove operational retention, backups, or recovery over five years.
+- macOS and Linux were not verified in this local run.
+- Previous load measurements were local observations, not current deployment
+  guarantees.
 
-SQLite tests verify:
+## Outstanding requirements and optional production work
 
-- Gate updates survive repository recreation
-- Duplicate update IDs are rejected
-- Final assignment status replaces pending status
-- Notification acknowledgements survive recreation
-- Grounds Crew readiness survives recreation
+All-interface timing, meeting records, and operational five-year retention
+have not been established. Crew-page receipt is a prototype proxy and does not
+prove that a person read a notification. The passenger demo shows each record
+in both directions; the data feed does not classify separate flight legs.
+Approach and departure are manually reported, not connected to an aircraft feed.
 
-## Command
-
-Run the complete suite:
-
-```powershell
-python -m pytest
-```
-
-Run coverage analysis:
-
-```powershell
-python -m pytest --cov=main --cov-report=term-missing
-```
-
-## Remaining Product Work
-
-The current prototype is not yet a production deployment. Before deployment:
-
-1. Replace the prototype bearer token configuration with a managed identity or JWT/OIDC provider.
-2. Replace SQLite with a dedicated server database for multi-instance use.
-3. Build Flight Control, Grounds Crew, and Passenger-facing clients.
-4. Add real notification delivery integration.
-5. Add automated scheduled backups and restore procedures.
-6. Run load testing against the actual HTTP deployment.
+For production, possible improvements include a live external schedule feed and production-grade
+delivery integration, authenticated UI flows, operational backup and restore
+verification, and performance and retention validation in deployment. In-app
+alerts are not external push notifications. Selecting and sending a flight
+takes two actions after the gate, crew, and landing confirmation are prepared;
+the complete workflow requires additional preparation actions. The README lists
+exact setup, walkthrough, and test commands.

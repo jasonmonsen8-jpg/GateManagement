@@ -734,6 +734,22 @@ app = create_app(
 			airline="Westlake",
 			destination="DEN",
 		),
+		Flight(
+			flightNumber="WL202",
+			origin="SLC",
+			scheduledArrival=datetime.now(timezone.utc) + timedelta(minutes=30),
+			scheduledDeparture=datetime.now(timezone.utc) + timedelta(hours=2),
+			airline="Westlake",
+			destination="PHX",
+		),
+		Flight(
+			flightNumber="WL303",
+			origin="SLC",
+			scheduledArrival=datetime.now(timezone.utc) + timedelta(minutes=30),
+			scheduledDeparture=datetime.now(timezone.utc) + timedelta(hours=2),
+			airline="Westlake",
+			destination="LAS",
+		),
 	]
 	if os.getenv("GATE_DEMO_MODE") == "1"
 	else [],

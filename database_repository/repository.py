@@ -44,6 +44,16 @@ class DatabaseRepository:
 			)
 			connection.execute(
 				"""
+				CREATE TABLE IF NOT EXISTS gate_maintenance (
+					gate_id TEXT PRIMARY KEY,
+					notification_id TEXT NOT NULL,
+					crew_id INTEGER NOT NULL,
+					reported_at TEXT NOT NULL
+				)
+				"""
+			)
+			connection.execute(
+				"""
 				CREATE TABLE IF NOT EXISTS in_app_alerts (
 					alert_id TEXT PRIMARY KEY,
 					recipient TEXT NOT NULL,
@@ -158,6 +168,10 @@ class DatabaseRepository:
 		with self._connect() as connection:
 			connection.execute("BEGIN IMMEDIATE")
 			if connection.execute(
+				"SELECT 1 FROM gate_maintenance WHERE gate_id = ?", (update.gateId,)
+			).fetchone():
+				return False
+			if connection.execute(
 				"SELECT 1 FROM flight_departures WHERE flight_id = ?", (update.flightId,)
 			).fetchone():
 				return False
@@ -199,6 +213,50 @@ class DatabaseRepository:
 			return tuple(connection.execute(
 				"SELECT gate_id, flight_id, terminal FROM gate_assignments"
 			).fetchall())
+
+	def getMaintenanceGates(self) -> set[str]:
+		with self._connect() as connection:
+			return {row[0] for row in connection.execute("SELECT gate_id FROM gate_maintenance")}
+
+	def reportGateMaintenance(
+		self, notificationId: str, crewId: int, reportedAt: datetime,
+	) -> tuple[str, str] | None:
+		with self._connect() as connection:
+			connection.execute("BEGIN IMMEDIATE")
+			assignment = connection.execute(
+				"""
+				SELECT u.gate_id, u.flight_id
+				FROM gate_updates AS u
+				JOIN gate_assignments AS a
+				  ON a.flight_id = u.flight_id AND a.gate_id = u.gate_id
+				WHERE u.update_id = ? AND u.crew_id = ? AND u.update_type = ?
+				  AND u.rowid = (
+				    SELECT MAX(rowid) FROM gate_updates
+				    WHERE flight_id = u.flight_id AND update_type = ?
+				  )
+				""",
+				(notificationId, crewId, UpdateType.ASSIGNMENT.value, UpdateType.ASSIGNMENT.value),
+			).fetchone()
+			if assignment is None:
+				return None
+			gateId, flightId = assignment
+			inserted = connection.execute(
+				"INSERT INTO gate_maintenance VALUES (?, ?, ?, ?) ON CONFLICT(gate_id) DO NOTHING",
+				(gateId, notificationId, crewId, reportedAt.isoformat()),
+			)
+			if inserted.rowcount != 1:
+				return None
+			message = (
+				f"Crew {crewId} reports gate {gateId} is under maintenance for flight {flightId}. "
+				"Flight Control must select another gate."
+			)
+			eventId = str(uuid4())
+			for recipient in ("flight_control", "flight_deck"):
+				connection.execute(
+					"INSERT INTO in_app_alerts VALUES (?, ?, ?, ?, ?)",
+					(f"{eventId}:{recipient}", recipient, "gate_maintenance", message, reportedAt.isoformat()),
+				)
+		return gateId, flightId
 
 	def saveDeparture(self, update: GateUpdate) -> bool:
 		with self._connect() as connection:

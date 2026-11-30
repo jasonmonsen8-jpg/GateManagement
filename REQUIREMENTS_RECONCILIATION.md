@@ -95,6 +95,11 @@ It will be represented by a stable integration boundary and a test double.
   alert. The SRS says Flight Deck selects another location; Assignment 2 depicts
   Flight Control doing so. The selected prototype interpretation is a manual
   Flight Control retry.
+- Grounds Crew can report a problem with its current assigned gate. The gate
+  remains assigned but is marked under maintenance, and Flight Control and
+  Flight Deck receive in-app alerts. Flight Control manually selects another
+  gate; the reported gate stays unavailable until maintenance is resolved
+  outside this prototype (there is no repair/reset UI).
 - **A3, at step 7:** No crew-page receipt is recorded within three minutes.
   The system alerts Flight Control to use an alternative manual method.
   Page receipt records that the page displayed the notification, not that a

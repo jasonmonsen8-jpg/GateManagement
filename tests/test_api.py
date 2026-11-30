@@ -847,6 +847,76 @@ def test_readiness_alerts_reach_both_inboxes_and_survive_restart(tmp_path) -> No
 
 
 @pytest.mark.parametrize("persistent", [False, True])
+def test_crew_reports_unavailable_gate_and_reassigns(tmp_path, persistent) -> None:
+	repository = DatabaseRepository(tmp_path / "gate-issue.sqlite3") if persistent else None
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1"), Gate("B2", GateStatus.AVAILABLE, "2")],
+			flights=[
+				Flight(number, "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))
+				for number in ("WL101", "WL202")
+			],
+			repository=repository,
+		)
+
+	with TestClient(make_app()) as client:
+		body = {"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7}
+		assert client.post("/api/gates/A1/assign", json=body).status_code == 200
+		notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]["notificationId"]
+		report = {"notificationId": notification}
+		assert client.post("/api/grounds-crew/8/gate-issue", json=report).status_code == 409
+		assert client.post("/api/grounds-crew/7/gate-issue", json=report).json()["status"] == "Maintenance"
+		assert client.post("/api/grounds-crew/7/gate-issue", json=report).status_code == 409
+		assert client.get("/api/schedule").json()[0]["gateId"] == "A1"
+		for recipient in ("flight_control", "flight_deck"):
+			alerts = client.get("/api/alerts", params={"recipient": recipient}).json()
+			assert any("A1" in alert["message"] and "WL101" in alert["message"] for alert in alerts)
+		if repository is not None:
+			with TestClient(make_app()) as restarted:
+				assert restarted.get("/api/schedule").json()[0]["gateId"] == "A1"
+				assert "A1" not in {gate["gateNumber"] for gate in restarted.get("/api/gates/available").json()}
+		assert client.post("/api/gates/B2/assign", json=body).status_code == 200
+		assert "A1" not in {gate["gateNumber"] for gate in client.get("/api/gates/available").json()}
+		assert client.post("/api/grounds-crew/7/gate-issue", json=report).status_code == 409
+		assert client.post(
+			"/api/gates/A1/assign",
+			json={"flightNumber": "WL202", "landingConditionsConfirmed": True, "crewId": 7},
+		).status_code == 409
+		now = utc_now()
+		assert client.post("/api/integrations/schedule-updates", json={
+			"flightNumber": "WL202", "airline": "Westlake", "origin": "SLC", "destination": "DEN",
+			"scheduledArrival": (now + timedelta(minutes=15)).isoformat(),
+			"scheduledDeparture": (now + timedelta(hours=2)).isoformat(),
+			"terminal": "1", "gateId": "A1", "updateTimestamp": now.isoformat(),
+		}).status_code == 409
+
+	if repository is not None:
+		with TestClient(make_app()) as client:
+			assert "A1" not in {gate["gateNumber"] for gate in client.get("/api/gates/available").json()}
+			assert client.get("/api/schedule").json()[0]["gateId"] == "B2"
+			assert any("A1" in alert["message"] for alert in client.get("/api/alerts?recipient=flight_control").json())
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_departure_does_not_clear_reported_gate_maintenance(tmp_path, persistent) -> None:
+	repository = DatabaseRepository(tmp_path / "gate-departure.sqlite3") if persistent else None
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))],
+		repository=repository,
+	)
+	with TestClient(app) as client:
+		assert client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7,
+		}).status_code == 200
+		notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]["notificationId"]
+		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification}).status_code == 200
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 200
+		assert client.get("/api/gates/available").json() == []
+
+
+@pytest.mark.parametrize("persistent", [False, True])
 def test_assignment_readiness_identifies_gate_and_rejects_stale_or_other_crew(tmp_path, persistent) -> None:
 	repository = DatabaseRepository(tmp_path / "readiness.sqlite3") if persistent else None
 	flight = Flight(

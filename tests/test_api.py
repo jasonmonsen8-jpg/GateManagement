@@ -17,6 +17,29 @@ def test_health_endpoint() -> None:
 	assert response.status_code == 200
 
 
+def test_demo_flights_support_assignment_and_maintenance_retry(tmp_path, monkeypatch) -> None:
+	import runpy
+
+	monkeypatch.setenv("GATE_DEMO_MODE", "1")
+	monkeypatch.setenv("GATE_MANAGEMENT_DATABASE", str(tmp_path / "demo.sqlite3"))
+	for name in (
+		"GATE_API_TOKEN", "GATE_JWT_SECRET", "GATE_JWT_PUBLIC_KEY",
+		"FLIGHT_CONTROL_API_TOKEN", "FLIGHT_DECK_API_TOKEN",
+		"GROUNDS_CREW_API_TOKEN", "SCHEDULE_SYSTEM_API_TOKEN",
+	):
+		monkeypatch.delenv(name, raising=False)
+	app = runpy.run_module("api")["app"]
+
+	with TestClient(app) as client:
+		flights = client.get("/api/schedule").json()
+		assert {flight["flightNumber"] for flight in flights} == {"WL101", "WL202", "WL303"}
+		for flight in ("WL202", "WL303"):
+			request = {"flightNumber": flight, "landingConditionsConfirmed": True, "crewId": 1}
+			assert client.post("/api/gates/D4/assign", json=request).status_code == 409
+			gate = "A1" if flight == "WL202" else "B2"
+			assert client.post(f"/api/gates/{gate}/assign", json=request).status_code == 200
+
+
 def test_passenger_ui_page_is_served() -> None:
 	app = create_app(gates=[], flights=[], repository=None)
 

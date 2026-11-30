@@ -1,6 +1,21 @@
 # Requirements Reconciliation
 
-Status: reconciled draft
+Status: working draft; selected prototype interpretations are recorded below
+
+This document describes intended requirements, not a claim that every
+requirement is implemented. For the current runnable prototype and its
+limitations, see [README.md](./README.md). In particular, delivery and
+escalation use local in-app alerts, not external push services. Controlled
+local browser timing checks measure FR-2, FR-3 and NFR-1 on the tested pages only; they do
+not establish NFR-1 across all interfaces or guarantee deployment performance. A SQLite record
+older than five years was reloaded in a test, but operational retention is not
+verified. Gate assignments persist, but external schedule details are not
+restored on restart. Flight Control confirms landing conditions when assigning
+a gate; assignments are accepted from 30 minutes before the scheduled arrival
+through arrival. Once the gate, crew, and landing confirmation are prepared,
+selecting the flight and sending the assignment takes two actions; preparation
+itself requires additional actions. See [Testing Report](./TESTING_REPORT.md)
+for results.
 
 ## Purpose
 
@@ -9,8 +24,8 @@ Flight Control, Grounds Crew, and the Flight Deck. It publishes schedule and gat
 information to passenger-facing UI systems and receives authoritative flight-time
 and schedule data from an External Schedule System.
 
-This document resolves the scope differences found in the existing SRS, UML, and
-system-design materials.
+This document records prototype interpretations of differences between the SRS,
+UML, and system-design materials.
 
 ## Scope Decisions
 
@@ -20,8 +35,9 @@ system-design materials.
    and gate state.
 4. Passenger UI Systems consume schedule and gate information from the Gate
    Management System.
-5. The Passenger UI Systems and External Schedule System are external actors, not
-   internal components owned by this project.
+5. Assignment 2 treats the Passenger UI System as external; this repository's
+   passenger board is an external-system demonstration of FR-1. The External
+   Schedule System is also represented as an external actor.
 6. Grounds Crew can acknowledge incoming flights and signal departure readiness.
 7. The system must preserve an audit record for gate assignments and status
    changes.
@@ -75,10 +91,14 @@ It will be represented by a stable integration boundary and a test double.
   option and requires Flight Control to wait or select another terminal.
 - **A2, at step 5:** The selected gate becomes occupied or enters maintenance
   before assignment. The system rejects the assignment and asks Flight Control
-  to select another gate.
-- **A3, at step 7:** Grounds Crew does not acknowledge within three minutes.
-  The system records a notification-failure event and signals Flight Control to
-  use an alternative manual method.
+  to select another gate. For maintenance, it also records a Flight Deck in-app
+  alert. The SRS says Flight Deck selects another location; Assignment 2 depicts
+  Flight Control doing so. The selected prototype interpretation is a manual
+  Flight Control retry.
+- **A3, at step 7:** No crew-page receipt is recorded within three minutes.
+  The system alerts Flight Control to use an alternative manual method.
+  Page receipt records that the page displayed the notification, not that a
+  person read it. A timely acknowledgement also counts as receipt evidence.
 
 **Success postconditions:**
 
@@ -89,8 +109,8 @@ It will be represented by a stable integration boundary and a test double.
 **Failure postconditions:**
 
 - No assignment is persisted when validation fails.
-- The notification-failure event is logged when delivery or acknowledgment
-  expires.
+- A failed webhook delivery is returned immediately; a missing crew-page
+  receipt generates a separate alert after three minutes.
 - Flight Control has an explicit failed or pending status for manual follow-up.
 
 ## Reconciled User Stories
@@ -106,27 +126,27 @@ It will be represented by a stable integration boundary and a test double.
 
 | ID | Requirement | Source | Test |
 |---|---|---|---|
-| FR-1 | The system shall display incoming and outgoing flights with flight number, airline, origin/destination, scheduled time, terminal, and gate. | US-1 | Test the returned flight-table data and verify all six fields are present. |
-| FR-2 | The system shall send an incoming-flight notification containing flight number, terminal, gate, and ETA within 15 seconds of Flight Control submitting it. | US-2; UC-1 | Submit 100 notification requests and verify at least 95 arrive within 15 seconds. |
-| FR-3 | The system shall send Grounds Crew readiness notifications to the Flight Deck and Flight Control within five seconds. | US-3 | Test both recipients for 100 readiness events and verify at least 95 receive both notifications within five seconds. |
+| FR-1 | The system shall display a sortable table of incoming and outgoing flights with flight number, airline, origin/destination, scheduled time, terminal, and gate. | US-1 | Verify sorting, both flight directions, and all listed fields. |
+| FR-2 | The prototype shall make an incoming-flight notification containing flight number, terminal, gate, and ETA visible to the crew page within five seconds of Flight Control submitting it. | US-2; UC-1 | Submit 100 notification requests and verify all appear within five seconds. |
+| FR-3 | The system shall send Grounds Crew readiness notifications to the Flight Deck and Flight Control within five seconds. | US-3 | Test both recipients for 100 readiness events and verify all receive both notifications within five seconds. |
 | FR-4 | The system shall allow Flight Control to assign an unoccupied gate from terminals 1 through 4 to an incoming flight. | US-4 | Verify maintenance and occupied gates are excluded and a valid assignment changes the gate status to occupied. |
 | FR-5 | The system shall atomically persist a gate assignment and prevent the same gate from being assigned to two flights. | US-4 | Simulate concurrent assignments to one gate and verify exactly one succeeds. |
 | FR-6 | The system shall accept schedule updates from the External Schedule System and refresh local flight times and gate data. | US-1; US-2 | Feed a test schedule update and verify the flight snapshot is updated only after the update is accepted. |
-| FR-7 | The system shall record a notification-failure event when Grounds Crew does not acknowledge an incoming-flight notification within three minutes. | UC-1 | Send a notification with no acknowledgment and verify the failure event and Flight Control alert are created. |
+| FR-7 | Record a Flight Control alert when no timely crew-page receipt or acknowledgement is recorded within three minutes. | UC-1 | Verify timely and late page receipts, acknowledgement, and missing-receipt alerts separately. |
 
 ## Non-Functional Requirements
 
 | ID | Requirement | Type | Verification |
 |---|---|---|---|
 | NFR-1 | The system shall deliver 90% of schedule updates across all interfaces within five seconds. | Product | Run 1,000 controlled schedule updates and verify at least 900 complete within five seconds. |
-| NFR-2 | The development team shall conduct a 30-minute Scrum status meeting every Monday at 9:00 AM throughout the project lifecycle. | Organizational | Verify the meeting record, date, attendance, and duration for each Monday. |
+| NFR-2 | The development team shall conduct a 30-minute Scrum status meeting every Monday at 9:00 AM throughout the project's first lifecycle. | Organizational | Verify the meeting record, date, attendance, and duration for each applicable Monday. |
 | NFR-3 | The system shall retain flight gate activity logs for at least five years. | External | Verify the retention policy and test that records remain queryable for a fixture older than five years. |
 
 ## NFR-2 Scrum Process
 
 ### Meeting schedule
 
-- Cadence: every Monday throughout the project lifecycle
+- Cadence: every Monday throughout the project's first lifecycle
 - Start time: 9:00 AM
 - Duration: 30 minutes
 - Purpose: review sprint progress, blockers, decisions, and the next work items
@@ -143,9 +163,8 @@ For each meeting, retain a dated status record containing:
 - Active blockers
 - Decisions and assigned follow-up actions
 
-NFR-2 is satisfied only when the record proves that a 30-minute meeting occurred
-on the applicable Monday at 9:00 AM. Holiday or schedule exceptions must be
-documented with the rescheduled date and reason.
+No supporting meeting records were found during the review. Historical meetings
+cannot be verified without actual records.
 
 ## Integration Contract
 
@@ -195,9 +214,18 @@ An incoming-flight notification must include:
 - `US-2` is the incoming-flight notification user story.
 - `US-3` is the Grounds Crew readiness and acknowledgment user story.
 - `US-4` is the gate-selection and double-booking prevention story.
-- `FR-2` supersedes the earlier 15-second notification language and 90-second
-  interpretation if they differ.
-- Passenger UI Systems and External Schedule Systems remain external actors.
+- FR-2: the SRS and Assignment 2 state 15 seconds; Assignment 3's traceability
+  table states five seconds. The selected prototype target is five seconds.
+- The repository's passenger board is an external-system demonstration. It
+  displays each supplied flight record in both directions with the corresponding
+  arrival or departure time; the feed does not identify separate flight legs.
+- The original scope names a captain's nearby-airport signal and Flight
+  Control's aircraft-left-gate signal without specifying their effects. The
+  chosen prototype interpretation is a manual Flight Deck approach report
+  that alerts Flight Control, and a confirmed Flight Control departure that
+  releases the assigned gate and records the departure.
+- The selected interpretation counts the two actions after gate, crew, and
+  landing confirmation are prepared; the complete workflow needs more actions.
 - Database-backed audit history is required for FR-5 and NFR-3.
 
 ## Traceability Summary
@@ -211,4 +239,42 @@ An incoming-flight notification must include:
 | NFR-1 | FR-6 | External Integration Gateway; Schedule cache | 1,000-update latency test |
 | NFR-2 | Project process | Sprint record | Monday meeting records |
 | NFR-3 | FR-5 | Database Repository | Retention and audit-log tests |
-| UC-1 | US-2, US-3, US-4 | Gate Assignment Service; Notification Queue; Database Repository | API, gate, acknowledgement, readiness, and persistence tests |
+| UC-1 | US-2, US-3, US-4 | Gate Assignment Service; notification adapter; Database Repository | API, gate, acknowledgement, readiness, and persistence tests |
+
+### Assignment 4: extended functional traceability
+
+The original Assignment 3 table is carried forward here with its Code column.
+The component names are the original design names; see Architecture
+Verification for the differences between the design and actual folder layout.
+
+| Requirement | Use case | Classes | Component | Diagrams | Code |
+|---|---|---|---|---|---|
+| FR-1: flight information | Flight Information | Flight, Gate, Schedule | FlightControlUI, FlightOperationsService, GateAssignmentService, DatabaseRepository | Class, sequence, activity | `api.py` `get_schedule`; `flight_operations_service/service.py` `FlightOperationsService.getPublicSchedule`; `frontend/passenger/src/main.ts` `renderFlights`, `loadFlights` |
+| FR-2: incoming notification | Notifying Grounds Crew | Gate, GateUpdate, GroundsCrew | FlightControlUI, GateAssignmentService, FlightOperationsService | Use case, class, sequence, activity | `api.py` `assign_gate`, `get_notifications`; `gate_assignment_service/service.py` `GateRegulator._assignFlight`; `external_integration_gateway/gateway.py` `NotificationDeliveryAdapter.deliver` |
+| FR-3: readiness notification | Notifying Flight Deck | ReadinessManager, GroundsCrew | FlightControlUI, FlightOperationsService | Use case, class, sequence, activity | `api.py` `record_readiness`; `database_repository/repository.py` `DatabaseRepository.saveGroundsCrewReadiness`; `frontend/grounds-crew/src/main.ts` readiness button handler |
+| FR-4: gate selection | Gate Selection | Gate, Schedule, GateUpdate | FlightControlUI, GateAssignmentService, FlightOperationsService, DatabaseRepository | Use case, class, sequence, activity | `api.py` `get_available_gates`, `assign_gate`; `gate_assignment_service/service.py` `GateAssignmentService.getAvailableGates`, `GateAssignmentService.assign` |
+| FR-5: atomic assignment | Gate Selection | Gate, GateUpdate | GateAssignmentService, DatabaseRepository | Not in the original A3 table | `gate_assignment_service/service.py` `GateRegulator._assignFlight`; `database_repository/repository.py` `DatabaseRepository.saveAssignment` |
+| FR-6: schedule updates | Flight Information | Flight, Schedule | FlightOperationsService, ExternalIntegrationGateway | Not in the original A3 table | `api.py` `apply_schedule_update`; `external_integration_gateway/gateway.py` `ExternalIntegrationGateway.applyScheduleUpdate`; `gate_assignment_service/service.py` `GateRegulator.applyExternalScheduleUpdate` |
+| FR-7: missing receipt alert | Notifying Grounds Crew | GateUpdate | DatabaseRepository | Not in the original A3 table | `api.py` `record_notification_receipts`; `database_repository/repository.py` `DatabaseRepository.recordOverdueNotifications` |
+
+FR-1's demonstration shows each supplied record in both directions rather than
+classifying separate flight legs. FR-3's UI reports against a selected crew
+assignment; the legacy crew-only API remains available for compatibility.
+These code entries do not imply that every production integration is complete.
+The updated logical view in Architecture Verification also shows the legacy
+compatibility methods retained alongside the original A2 class methods.
+
+### Current implementation and test evidence
+
+| Requirement | Code | Focused evidence / limitation |
+|---|---|---|
+| FR-1 | `api.py` schedule endpoint; `frontend/passenger/src/main.ts` | `tests/e2e/ui.spec.ts` tests direction, fields, time sorting and refresh; the demonstration uses the same flight records for both directions. |
+| FR-2 | `gate_assignment_service/service.py` `GateRegulator._assignFlight`; `external_integration_gateway/gateway.py` `NotificationDeliveryAdapter`; `api.py` notifications endpoint | `tests/test_gate_management.py::test_fr2_incoming_notification_payload_contains_required_values`; `tests/e2e/timing.spec.ts` measures the local crew page against five seconds. |
+| FR-3 | `api.py` readiness endpoint; repository readiness methods; Grounds Crew assignment selector | `tests/test_api.py::test_assignment_readiness_identifies_gate_and_rejects_stale_or_other_crew` verifies both persistent and in-memory paths; `tests/e2e/timing.spec.ts` measures assignment-linked alerts on both local recipient pages. |
+| FR-4, FR-5 | `gate_assignment_service/service.py` assignment methods; `database_repository/repository.py` | `tests/test_api.py::test_maintenance_conflict_alerts_flight_deck_and_allows_retry`; `tests/test_gate_management.py::test_persistent_concurrent_assignments_across_regulators`. |
+| FR-6 | `api.py` integration endpoint; `external_integration_gateway/gateway.py` `ExternalIntegrationGateway` | `tests/test_api.py::test_external_schedule_endpoint_accepts_valid_update`; no live schedule feed. |
+| FR-7 / UC-1 failure | `database_repository/repository.py` `recordOverdueNotifications`; `api.py` receipt endpoint; Grounds Crew page | `tests/test_api.py::test_overdue_alert_distinguishes_receipt_from_acknowledgement`, `test_receipt_deadline_is_exact_to_the_microsecond`, and `test_page_receipts_are_crew_specific_and_persist_without_acknowledgement`; receipt is a page-level proxy, not proof of human reading. |
+| NFR-1 | Schedule endpoint and browser boards | `tests/e2e/timing.spec.ts` measures two boards, not all interfaces or deployments. |
+| NFR-2 | Team process | No meeting records found; not verified. |
+| NFR-3 | `database_repository/repository.py` gate activity repository | `tests/test_gate_management.py::test_gate_activity_older_than_five_years_survives_database_recreation`; not five years of operational retention or recovery. |
+| Original scope: approach and departure signals | `api.py` approach and departure endpoints; `gate_assignment_service/service.py` `GateRegulator.departFlight`; Flight Deck and Flight Control pages | `tests/test_api.py::test_flight_deck_approach_alert_reaches_flight_control_and_persists`, `test_departure_releases_gate_and_preserves_history`, and the manual-signals workflow in `tests/e2e/ui.spec.ts`. Both signals are manual; no real aircraft feed is connected. |

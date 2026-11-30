@@ -13,7 +13,7 @@ from .application import (
 	ExternalIntegrationGateway,
 	NotificationDeliveryAdapter,
 )
-from .repositories import DatabaseRepository, PostgreSQLRepository
+from .repositories import DatabaseRepository
 
 __all__ = [
 	"Flight",
@@ -28,5 +28,4 @@ __all__ = [
 	"ExternalIntegrationGateway",
 	"NotificationDeliveryAdapter",
 	"DatabaseRepository",
-	"PostgreSQLRepository",
 ]

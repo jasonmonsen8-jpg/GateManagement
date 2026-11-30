@@ -1,1 +1,1 @@
-from main import DatabaseRepository, PostgreSQLRepository
+from database_repository.repository import DatabaseRepository

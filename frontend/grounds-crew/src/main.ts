@@ -9,6 +9,8 @@ interface NotificationItem {
   sentAt: string
   status: string
   acknowledged: boolean
+  received: boolean
+  recipientCrewId: number | null
 }
 
 const app = document.querySelector<HTMLDivElement>('#app')
@@ -39,6 +41,11 @@ app.innerHTML = `
         <label for="crew-id">Crew ID</label>
         <input id="crew-id" type="number" min="1" value="1">
 
+        <label for="readiness-assignment">Flight and gate assignment</label>
+        <select id="readiness-assignment">
+          <option value="">No assignment selected</option>
+        </select>
+
         <label for="checklist">Readiness checklist</label>
         <textarea id="checklist" rows="5">Bags secured
 Aircraft inspected
@@ -55,9 +62,12 @@ const notificationList = document.querySelector<HTMLDivElement>('#notification-l
 const notificationError = document.querySelector<HTMLParagraphElement>('#notification-error')!
 const updatedAt = document.querySelector<HTMLParagraphElement>('#updated-at')!
 const crewId = document.querySelector<HTMLInputElement>('#crew-id')!
+const readinessAssignment = document.querySelector<HTMLSelectElement>('#readiness-assignment')!
 const checklist = document.querySelector<HTMLTextAreaElement>('#checklist')!
 const readinessButton = document.querySelector<HTMLButtonElement>('#readiness-button')!
 const readinessResult = document.querySelector<HTMLParagraphElement>('#readiness-result')!
+let notificationsLoading = false
+let assignmentOptionsSnapshot = ''
 
 function escapeHtml(value: unknown): string {
   const element = document.createElement('span')
@@ -102,13 +112,40 @@ async function acknowledge(notificationId: string): Promise<void> {
 }
 
 async function loadNotifications(): Promise<void> {
+  if (notificationsLoading) return
+  notificationsLoading = true
   notificationError.hidden = true
   try {
-    const response = await fetch('/api/notifications')
+    const selectedCrewId = Number(crewId.value)
+    if (!Number.isSafeInteger(selectedCrewId) || selectedCrewId < 1) {
+      notificationList.replaceChildren()
+      throw new Error('Enter a valid crew ID')
+    }
+    const response = await fetch(`/api/notifications?crewId=${selectedCrewId}`)
     if (!response.ok) {
       throw new Error(`Notification request failed (${response.status})`)
     }
     const notifications = await response.json() as NotificationItem[]
+    if (Number(crewId.value) !== selectedCrewId) return
+
+    const assignments = notifications.filter((notification) => notification.recipientCrewId === selectedCrewId)
+      .sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt))
+    const optionsSnapshot = JSON.stringify(assignments.map(({ notificationId, flightNumber, terminal, gateId }) =>
+      [notificationId, flightNumber, terminal, gateId]))
+    if (optionsSnapshot !== assignmentOptionsSnapshot) {
+      const selected = readinessAssignment.value
+      readinessAssignment.replaceChildren(new Option('Select an assignment', ''))
+      for (const assignment of assignments) {
+        readinessAssignment.add(new Option(
+          `${assignment.flightNumber} — Gate ${assignment.gateId} (Terminal ${assignment.terminal})`,
+          assignment.notificationId,
+        ))
+      }
+      readinessAssignment.value = assignments.some((assignment) => assignment.notificationId === selected)
+        ? selected
+        : assignments[0]?.notificationId || ''
+      assignmentOptionsSnapshot = optionsSnapshot
+    }
 
     if (notifications.length === 0) {
       notificationList.innerHTML = '<p>No incoming flight notifications.</p>'
@@ -143,8 +180,21 @@ async function loadNotifications(): Promise<void> {
               : 'Acknowledgement failed'
             notificationError.hidden = false
           })
+
         })
       })
+      const unreceived = notifications.filter((notification) => !notification.received)
+      for (let index = 0; index < unreceived.length; index += 500) {
+        const receipt = await fetch('/api/notifications/receipts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            crewId: selectedCrewId,
+            notificationIds: unreceived.slice(index, index + 500).map((notification) => notification.notificationId),
+          }),
+        })
+        if (!receipt.ok) throw new Error(`Notification receipt could not be recorded (${receipt.status})`)
+      }
     }
     updatedAt.textContent = `Updated ${new Date().toLocaleTimeString()}`
   } catch (error) {
@@ -152,6 +202,8 @@ async function loadNotifications(): Promise<void> {
       ? error.message
       : 'Notification load failed'
     notificationError.hidden = false
+  } finally {
+    notificationsLoading = false
   }
 }
 
@@ -165,6 +217,10 @@ readinessButton.addEventListener('click', async () => {
     readinessResult.textContent = 'Enter a readiness checklist'
     return
   }
+  if (!readinessAssignment.value) {
+    readinessResult.textContent = 'Select a flight and gate assignment'
+    return
+  }
 
   readinessButton.disabled = true
   readinessResult.textContent = 'Sending readiness...'
@@ -175,7 +231,7 @@ readinessButton.addEventListener('click', async () => {
     const response = await fetch(`/api/grounds-crew/${crewIdValue}/readiness`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ checklist: checklist.value }),
+      body: JSON.stringify({ checklist: checklist.value, notificationId: readinessAssignment.value }),
     })
     const result = await response.json()
     if (!response.ok) {
@@ -191,6 +247,12 @@ readinessButton.addEventListener('click', async () => {
   }
 })
 
+crewId.addEventListener('input', () => {
+  notificationList.replaceChildren()
+  readinessAssignment.replaceChildren(new Option('No assignment selected', ''))
+  assignmentOptionsSnapshot = ''
+  void loadNotifications()
+})
 
 void loadNotifications()
-window.setInterval(() => void loadNotifications(), 30000)
+window.setInterval(() => void loadNotifications(), 1000)

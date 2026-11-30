@@ -151,7 +151,7 @@ def create_app(
 	app.mount(
 		"/flight-control",
 		StaticFiles(
-			directory="frontend/flight-control/dist",
+			directory="frontend/flight_control_ui/dist",
 			html=True,
 		),
 		name="flight-control",

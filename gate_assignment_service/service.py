@@ -25,6 +25,9 @@ class GateRegulator:
 		repository: DatabaseRepository | None = None,
 	) -> None:
 		self.gates = {gate.gateNumber: gate for gate in gates}
+		self._initialMaintenanceGateIds = {
+			gate.gateNumber for gate in self.gates.values() if gate.gateStatus is GateStatus.MAINTENANCE
+		}
 		self.flights = {flight.flightNumber: flight for flight in flights}
 		self.gateUpdates: list[GateUpdate] = []
 		self._deletedGateActivityIds: set[str] = set()
@@ -48,11 +51,12 @@ class GateRegulator:
 			return
 		with self._lock:
 			assignments = self.repository.getAssignments()
+			maintenanceGates = self._initialMaintenanceGateIds | self.repository.getMaintenanceGates()
 			for gateId in self._persistedGateIds:
 				gate = self.gates.get(gateId)
 				if gate is not None:
 					gate.currentFlight = None
-					gate.gateStatus = GateStatus.AVAILABLE
+					gate.gateStatus = GateStatus.MAINTENANCE if gateId in maintenanceGates else GateStatus.AVAILABLE
 			for flightId in self._persistedFlightIds:
 				flight = self.flights.get(flightId)
 				if flight is not None:
@@ -66,7 +70,7 @@ class GateRegulator:
 				gate = self.gates.get(gateId)
 				if gate is not None:
 					gate.currentFlight = flightId
-					gate.gateStatus = GateStatus.OCCUPIED
+					gate.gateStatus = GateStatus.MAINTENANCE if gateId in maintenanceGates else GateStatus.OCCUPIED
 					self._persistedGateIds.add(gateId)
 				flight = self.flights.get(flightId)
 				if flight is not None:
@@ -74,6 +78,10 @@ class GateRegulator:
 					flight.assignedTerminal = terminal
 					flight.status = FlightStatus.GATE_ASSIGNED
 					self._persistedFlightIds.add(flightId)
+			for gateId in maintenanceGates:
+				gate = self.gates.get(gateId)
+				if gate is not None:
+					gate.gateStatus = GateStatus.MAINTENANCE
 			for flightId in self.repository.getDepartedFlights():
 				flight = self.flights.get(flightId)
 				if flight is not None:
@@ -150,7 +158,8 @@ class GateRegulator:
 					previousGate = self.gates.get(update.previousGateId)
 					if previousGate is not None and previousGate.currentFlight == flightId:
 						previousGate.currentFlight = None
-						previousGate.gateStatus = GateStatus.AVAILABLE
+						if previousGate.gateStatus is not GateStatus.MAINTENANCE:
+							previousGate.gateStatus = GateStatus.AVAILABLE
 					flight.assignedGateId = gate.gateNumber
 					flight.assignedTerminal = gate.gateTerminal
 					gate.currentFlight = flightId
@@ -222,7 +231,8 @@ class GateRegulator:
 			flight.assignedTerminal = None
 			flight.status = FlightStatus.DEPARTED
 			gate.currentFlight = None
-			gate.gateStatus = GateStatus.AVAILABLE
+			if gate.gateStatus is not GateStatus.MAINTENANCE:
+				gate.gateStatus = GateStatus.AVAILABLE
 			self._persistedGateIds.discard(gateId)
 			self._persistedFlightIds.discard(flightId)
 			self.schedule.refreshSchedule()
@@ -294,6 +304,9 @@ class GateRegulator:
 		with self._lock:
 			last_update = self.schedule._lastExternalUpdateTimestamp
 			if last_update is not None and update.updateTimestamp <= last_update:
+				return False
+			if (update.gateId is not None and flight.assignedGateId != update.gateId
+					and self.gates[update.gateId].gateStatus is GateStatus.MAINTENANCE):
 				return False
 			if self.repository is not None and update.gateId is not None:
 				gate = self.gates[update.gateId]

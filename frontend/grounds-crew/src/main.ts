@@ -53,6 +53,10 @@ Crew ready</textarea>
 
         <button id="readiness-button" type="button">Signal readiness</button>
         <p id="readiness-result" role="status"></p>
+        <h2>Report a gate issue</h2>
+        <p>Use the selected flight and gate assignment above. Flight Control will choose a replacement.</p>
+        <button id="gate-issue-button" type="button">Report gate unavailable</button>
+        <p id="gate-issue-result" role="status"></p>
       </aside>
     </section>
   </main>
@@ -66,6 +70,8 @@ const readinessAssignment = document.querySelector<HTMLSelectElement>('#readines
 const checklist = document.querySelector<HTMLTextAreaElement>('#checklist')!
 const readinessButton = document.querySelector<HTMLButtonElement>('#readiness-button')!
 const readinessResult = document.querySelector<HTMLParagraphElement>('#readiness-result')!
+const gateIssueButton = document.querySelector<HTMLButtonElement>('#gate-issue-button')!
+const gateIssueResult = document.querySelector<HTMLParagraphElement>('#gate-issue-result')!
 let notificationsLoading = false
 let assignmentOptionsSnapshot = ''
 
@@ -244,6 +250,35 @@ readinessButton.addEventListener('click', async () => {
       : 'Readiness submission failed'
   } finally {
     readinessButton.disabled = false
+  }
+})
+
+gateIssueButton.addEventListener('click', async () => {
+  const crewIdValue = Number(crewId.value)
+  if (!Number.isSafeInteger(crewIdValue) || crewIdValue < 1) {
+    gateIssueResult.textContent = 'Enter a valid crew ID'
+    return
+  }
+  if (!readinessAssignment.value) {
+    gateIssueResult.textContent = 'Select a flight and gate assignment'
+    return
+  }
+
+  gateIssueButton.disabled = true
+  gateIssueResult.textContent = 'Reporting gate issue...'
+  try {
+    const response = await fetch(`/api/grounds-crew/${crewIdValue}/gate-issue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notificationId: readinessAssignment.value }),
+    })
+    const result = await response.json() as { detail?: string, gateId?: string }
+    if (!response.ok) throw new Error(result.detail || 'Gate issue report failed')
+    gateIssueResult.textContent = `Gate ${result.gateId} reported unavailable. Flight Control has been alerted.`
+  } catch (error) {
+    gateIssueResult.textContent = error instanceof Error ? error.message : 'Gate issue report failed'
+  } finally {
+    gateIssueButton.disabled = false
   }
 })
 

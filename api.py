@@ -53,6 +53,10 @@ class ReadinessRequest(BaseModel):
 	notificationId: str | None = Field(default=None, min_length=1)
 
 
+class GateIssueRequest(BaseModel):
+	notificationId: str = Field(min_length=1)
+
+
 class ExternalScheduleRequest(BaseModel):
 	flightNumber: str
 	airline: str
@@ -596,6 +600,54 @@ def create_app(
 			"crewId": crewId,
 			"ready": True,
 		}
+
+	@app.post("/api/grounds-crew/{crewId}/gate-issue")
+	def report_gate_issue(
+		crewId: int,
+		request: GateIssueRequest,
+		authorization: str | None = Header(default=None),
+	) -> dict[str, str | int]:
+		requireMutationAuthorization("grounds_crew", authorization)
+		if crewId < 1:
+			raise HTTPException(status_code=422, detail="Crew ID must be positive")
+		reportedAt = datetime.now(timezone.utc)
+		with regulator._lock:
+			regulator.syncAssignments()
+			if regulator.repository is not None:
+				assignment = regulator.repository.reportGateMaintenance(request.notificationId, crewId, reportedAt)
+				if assignment is None:
+					raise HTTPException(status_code=409, detail="This assignment is no longer active or the gate is already under maintenance")
+				gateId, flightId = assignment
+				regulator.syncAssignments()
+			else:
+				update = next(
+					(item for item in reversed(regulator.gateUpdates)
+					 if item.updateId == request.notificationId and item.updateType is UpdateType.ASSIGNMENT),
+					None,
+				)
+				latest = next(
+					(item for item in reversed(regulator.gateUpdates)
+					 if update is not None and item.flightId == update.flightId
+					 and item.updateType is UpdateType.ASSIGNMENT),
+					None,
+				)
+				gate = regulator.gates.get(update.gateId) if update is not None else None
+				if (update is None or update.crewId != crewId or latest is not update
+						or gate is None or gate.currentFlight != update.flightId
+						or gate.gateStatus is GateStatus.MAINTENANCE):
+					raise HTTPException(status_code=409, detail="This assignment is no longer active or the gate is already under maintenance")
+				gateId, flightId = update.gateId, update.flightId
+				gate.gateStatus = GateStatus.MAINTENANCE
+				message = (
+					f"Crew {crewId} reports gate {gateId} is under maintenance for flight {flightId}. "
+					"Flight Control must select another gate."
+				)
+				for recipient in ("flight_control", "flight_deck"):
+					inMemoryAlerts.append({
+						"alertId": str(uuid4()), "recipient": recipient, "kind": "gate_maintenance",
+						"message": message, "createdAt": reportedAt.isoformat(),
+					})
+		return {"crewId": crewId, "gateId": gateId, "flightNumber": flightId, "status": "Maintenance"}
 
 	@app.get("/api/grounds-crew/readiness")
 	def get_ground_crew_readiness() -> list[dict[str, object]]:

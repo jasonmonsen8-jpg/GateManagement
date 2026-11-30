@@ -2,6 +2,15 @@
 
 ## Latest local verification
 
+After adding Grounds Crew gate-issue reporting on November 29, 2026:
+
+- The full Python suite passed: 147 tests, with one Starlette/httpx deprecation
+  warning. The Grounds Crew production build and all 13 browser workflows
+  passed against an isolated SQLite demo.
+- Gate-issue tests cover the reporting crew, duplicate and stale reports,
+  maintenance persistence across restarts, retained assignments, alerts,
+  reassignment, departure, and rejection of subsequent assignments to the reported gate.
+
 After the assignment-specific readiness change on November 29, 2026:
 
 - On Windows, a clean local source snapshot installed the README's Python and

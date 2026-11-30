@@ -162,19 +162,15 @@ flight; each flight can be assigned only until it has departed.
    checklist** and click **Signal readiness**. The page displays `Enter a
    readiness checklist` instead of crashing. Restore the checklist and click
    **Signal readiness** to continue.
-6. **Maintenance exception:** after assigning A1, open
-   [API docs](http://127.0.0.1:8000/docs), expand `POST
-   /api/gates/{gateId}/assign`, click **Try it out**, enter `D4` for `gateId`
-   and `{"flightNumber":"WL101","landingConditionsConfirmed":true,"crewId":1}`
-   as the request body, then click **Execute**.
-   The gate is rejected with HTTP `409` and
-   `{"detail":"Gate is unavailable. Select another available gate."}`.
-   On Flight Deck, reload if necessary and see the alert identifying `D4` and
-   `WL101`. No new assignment is made. Return to Flight Control, select
+6. **Maintenance exception:** in Grounds Crew, with Crew ID `1` and the WL101
+   assignment selected, click **Report gate unavailable**. The page confirms
+   that A1 was reported and Flight Control alerted. Flight Control and Flight
+   Deck display an alert identifying A1 and WL101. The A1 assignment stays in
+   place until Flight Control selects a replacement: in Flight Control select
    `B2 — Terminal 2`, check the landing confirmation, select `WL101` if
-   necessary, and click **Assign gate**. The assignment succeeds and the
-   existing A1 assignment is replaced. Maintenance gates do not appear in the
-   normal selection list; the API request demonstrates the exception.
+   necessary, and click **Assign gate**. The assignment moves to B2; A1 remains
+   under maintenance and cannot be selected. Reported maintenance persists
+   across API restarts; this prototype does not yet provide a repair/reset UI.
 7. **Approach signal:** on Flight Deck, select `WL101` under **Report approaching
    airport** and click **Report approaching**. Flight Control shows `Flight
    WL101 reports approaching the airport.` in its alerts, normally within a
@@ -190,7 +186,7 @@ minutes before the scheduled arrival through the arrival time. Each demo flight
 is scheduled 30 minutes ahead when the API starts; if it is past arrival,
 restart the API before attempting an assignment.
 
-SQLite retains gate assignments, departures, notification updates, page
+SQLite retains reported gate maintenance, gate assignments, departures, notification updates, page
 receipts, acknowledgements, readiness records, and alerts across API restarts. Demo flight details are
 recreated on startup; external schedule time and airline changes are not
 persisted. A fresh

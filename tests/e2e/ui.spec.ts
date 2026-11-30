@@ -216,3 +216,30 @@ test('Flight Deck reports approach and Flight Control releases the departed gate
   await expect(page.locator('#selected-gate').locator(`option[value="${gate}"]`)).toHaveCount(1)
 })
 
+test('Grounds Crew reports an unavailable gate and Flight Control reassigns the flight', async ({ page, context, request }) => {
+  const assignment = await request.post('/api/gates/B2/assign', {
+    data: { flightNumber: 'WL202', landingConditionsConfirmed: true, crewId: 17 },
+  })
+  expect(assignment.ok()).toBeTruthy()
+  await page.goto('/grounds-crew/')
+  await page.getByLabel('Crew ID').fill('17')
+  await expect(page.getByLabel('Flight and gate assignment')).toContainText('WL202 — Gate B2')
+  await page.getByRole('button', { name: 'Report gate unavailable' }).click()
+  await expect(page.getByText('Gate B2 reported unavailable. Flight Control has been alerted.')).toBeVisible()
+
+  const control = await context.newPage()
+  await control.goto('/flight-control/')
+  await expect(control.getByText(/Crew 17 reports gate B2 is under maintenance for flight WL202/)).toBeVisible()
+  await expect(control.getByRole('row').filter({ hasText: 'WL202' })).toContainText('B2')
+  await control.locator('#selected-gate').selectOption('A1')
+  await control.getByLabel('Grounds Crew ID').fill('17')
+  await control.getByLabel('I confirm landing conditions').check()
+  await control.locator('#selected-flight').selectOption('WL202')
+  await control.getByRole('button', { name: 'Assign gate' }).click()
+  await expect(control.getByText('Assigned A1 to WL202')).toBeVisible()
+  await expect(control.locator('#selected-gate option[value="B2"]')).toHaveCount(0)
+  const deck = await context.newPage()
+  await deck.goto('/flight-deck/')
+  await expect(deck.getByText(/Crew 17 reports gate B2 is under maintenance for flight WL202/)).toBeVisible()
+})
+

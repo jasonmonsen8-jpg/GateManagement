@@ -143,7 +143,7 @@ def create_app(
 	app.mount(
 		"/passenger",
 		StaticFiles(
-			directory="frontend/passenger/dist",
+			directory="flight_control_ui/passenger/dist",
 			html=True,
 		),
 		name="passenger",
@@ -151,7 +151,7 @@ def create_app(
 	app.mount(
 		"/flight-control",
 		StaticFiles(
-			directory="frontend/flight_control_ui/dist",
+			directory="flight_control_ui/flight-control/dist",
 			html=True,
 		),
 		name="flight-control",
@@ -159,14 +159,14 @@ def create_app(
 	app.mount(
 		"/grounds-crew",
 		StaticFiles(
-			directory="frontend/grounds-crew/dist",
+			directory="flight_control_ui/grounds-crew/dist",
 			html=True,
 		),
 		name="grounds-crew",
 	)
 	app.mount(
 		"/flight-deck",
-		StaticFiles(directory="frontend/flight-deck", html=True),
+		StaticFiles(directory="flight_control_ui/flight-deck", html=True),
 		name="flight-deck",
 	)
 	regulator = GateRegulator(

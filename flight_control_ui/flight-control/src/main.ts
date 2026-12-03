@@ -33,72 +33,75 @@ app.innerHTML = `
     </header>
 
     <section class="control-grid">
-      <article class="panel">
-        <h2>Incoming and outgoing flights</h2>
-        <p id="flight-error" class="error" role="alert" hidden></p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Flight</th>
-                <th>Route</th>
-                <th>Arrival</th>
-                <th>Terminal</th>
-                <th>Gate</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody id="flight-rows">
-              <tr><td colspan="6">Loading flights...</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </article>
-
-      <aside class="panel assignment">
-        <h2>Gate assignment</h2>
-        <h3>Prepare the assignment</h3>
-        <p>Choose the gate and crew, and confirm landing conditions for the flight you intend to select below.</p>
-        <label for="terminal-filter">Terminal</label>
-        <select id="terminal-filter">
-          <option value="">All terminals</option>
-          <option value="1">Terminal 1</option>
-          <option value="2">Terminal 2</option>
-          <option value="3">Terminal 3</option>
-          <option value="4">Terminal 4</option>
-        </select>
-
-        <label for="selected-gate">Available gate</label>
-        <select id="selected-gate">
-          <option value="">Select a gate</option>
-        </select>
-        <p id="gate-error" class="error" role="alert" hidden></p>
-
-        <label for="recipient-crew-id">Grounds Crew ID</label>
-        <input id="recipient-crew-id" type="number" min="1" step="1" value="1">
-
-        <label for="landing-confirmed">
-          <input id="landing-confirmed" type="checkbox">
-          I confirm landing conditions
-        </label>
-
-        <h3>Select and send</h3>
-        <label for="selected-flight">Flight</label>
-        <select id="selected-flight">
-          <option value="">Select a flight</option>
-        </select>
-        <button id="assign-button" type="button" disabled>Assign gate</button>
-        <p id="assignment-result" role="status"></p>
-        <h3>Report departure</h3>
-        <p>Use the selected flight above to release its assigned gate.</p>
-        <button id="departure-button" type="button" disabled>Report departure</button>
-        <p id="departure-result" role="status"></p>
+      <aside class="panel alerts-panel">
+        <h2>Readiness and notification alerts</h2>
+        <p id="alerts-error" class="error" role="alert" hidden></p>
+        <ul id="alerts-list"></ul>
       </aside>
-    </section>
-    <section class="panel">
-      <h2>Readiness and notification alerts</h2>
-      <p id="alerts-error" class="error" role="alert" hidden></p>
-      <ul id="alerts-list"></ul>
+
+      <div class="flights-and-assignment">
+        <article class="panel">
+          <h2>Incoming and outgoing flights</h2>
+          <p id="flight-error" class="error" role="alert" hidden></p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Flight</th>
+                  <th>Route</th>
+                  <th>Arrival</th>
+                  <th>Terminal</th>
+                  <th>Gate</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="flight-rows">
+                <tr><td colspan="6">Loading flights...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <aside class="panel assignment">
+          <h2>Gate assignment</h2>
+          <h3>Prepare the assignment</h3>
+          <p>Choose the gate and crew, and confirm landing conditions for the flight you intend to select below.</p>
+          <label for="terminal-filter">Terminal</label>
+          <select id="terminal-filter">
+            <option value="">All terminals</option>
+            <option value="1">Terminal 1</option>
+            <option value="2">Terminal 2</option>
+            <option value="3">Terminal 3</option>
+            <option value="4">Terminal 4</option>
+          </select>
+
+          <label for="selected-gate">Available gate</label>
+          <select id="selected-gate">
+            <option value="">Select a gate</option>
+          </select>
+          <p id="gate-error" class="error" role="alert" hidden></p>
+
+          <label for="recipient-crew-id">Grounds Crew ID</label>
+          <input id="recipient-crew-id" type="number" min="1" step="1" value="1">
+
+          <label for="landing-confirmed">
+            <input id="landing-confirmed" type="checkbox">
+            I confirm landing conditions
+          </label>
+
+          <h3>Select and send</h3>
+          <label for="selected-flight">Flight</label>
+          <select id="selected-flight">
+            <option value="">Select a flight</option>
+          </select>
+          <button id="assign-button" type="button" disabled>Assign gate</button>
+          <p id="assignment-result" role="status"></p>
+          <h3>Report departure</h3>
+          <p>Use the selected flight above to release its assigned gate.</p>
+          <button id="departure-button" type="button" disabled>Report departure</button>
+          <p id="departure-result" role="status"></p>
+        </aside>
+      </div>
     </section>
   </main>
 `
@@ -127,6 +130,8 @@ let flightsLoading = false
 let gatesLoading = false
 let alertsLoading = false
 let departureSending = false
+let assignmentSending = false
+let maintenanceGates = new Set<string>()
 
 function escapeHtml(value: unknown): string {
   const element = document.createElement('span')
@@ -190,16 +195,22 @@ async function loadFlights(): Promise<void> {
 
     flightRows.innerHTML = flights.length === 0
       ? '<tr><td colspan="6">No flights are currently scheduled.</td></tr>'
-      : flights.map((flight) => `
+      : flights.map((flight) => {
+        let displayStatus = flight.status
+        if (flight.gateId && maintenanceGates.has(flight.gateId) && flight.status === 'GateAssigned') {
+          displayStatus = 'Needs Reassignment'
+        }
+        return `
           <tr>
             <td>${escapeHtml(flight.flightNumber)}</td>
             <td>${escapeHtml(flight.origin)} → ${escapeHtml(flight.destination)}</td>
             <td>${escapeHtml(formatTime(flight.scheduledArrival))}</td>
             <td>${escapeHtml(flight.terminal || 'TBD')}</td>
             <td>${escapeHtml(flight.gateId || 'TBD')}</td>
-            <td>${escapeHtml(flight.status)}</td>
+            <td>${escapeHtml(displayStatus)}</td>
           </tr>
-        `).join('')
+        `
+      }).join('')
 
     const options = '<option value="">Select a flight</option>' + flights.map((flight) =>
         `<option value="${escapeHtml(flight.flightNumber)}">${escapeHtml(flight.flightNumber)} — ${escapeHtml(flight.origin)} → ${escapeHtml(flight.destination)}</option>`
@@ -227,7 +238,17 @@ async function loadAlerts(): Promise<void> {
   try {
     const response = await fetch('/api/alerts?recipient=flight_control')
     if (!response.ok) throw new Error(`Alert request failed (${response.status})`)
-    const alerts = await response.json() as { message: string, createdAt: string }[]
+    const alerts = await response.json() as { message: string, createdAt: string, kind?: string }[]
+    
+    // Extract maintenance gates from alerts
+    maintenanceGates.clear()
+    for (const alert of alerts) {
+      const gateMatch = alert.message.match(/gate\s+([A-Z]\d+)/i)
+      if (gateMatch && alert.kind === 'gate_maintenance') {
+        maintenanceGates.add(gateMatch[1])
+      }
+    }
+    
     alertsList.replaceChildren()
     if (alerts.length === 0) {
       const item = document.createElement('li')
@@ -250,12 +271,13 @@ async function loadAlerts(): Promise<void> {
 
 function updateAssignButton(): void {
   const crew = Number(recipientCrewId.value)
-  assignButton.disabled = !gatesAvailable || selectedFlight.value === '' || selectedGate.value === '' || !landingConfirmed.checked || !Number.isSafeInteger(crew) || crew < 1
+  assignButton.disabled = assignmentSending || !gatesAvailable || selectedFlight.value === '' || selectedGate.value === '' || !landingConfirmed.checked || !Number.isSafeInteger(crew) || crew < 1
   const flight = flights.find((item) => item.flightNumber === selectedFlight.value)
   departureButton.disabled = departureSending || !flight?.gateId || flight.status === 'Departed'
 }
 
 async function assignGate(): Promise<void> {
+  if (assignmentSending) return
   const flightNumber = selectedFlight.value
   const gateId = selectedGate.value
   const crewId = Number(recipientCrewId.value)
@@ -263,7 +285,8 @@ async function assignGate(): Promise<void> {
     return
   }
 
-  assignButton.disabled = true
+  assignmentSending = true
+  updateAssignButton()
   assignmentResult.textContent = 'Assigning gate...'
   try {
     const headers: Record<string, string> = {
@@ -287,6 +310,7 @@ async function assignGate(): Promise<void> {
     assignmentResult.textContent = error instanceof Error ? error.message : 'Gate assignment failed'
     await loadGates()
   } finally {
+    assignmentSending = false
     updateAssignButton()
   }
 }

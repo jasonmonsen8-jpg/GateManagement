@@ -248,26 +248,34 @@ An incoming-flight notification must include:
 
 ### Assignment 4: extended functional traceability
 
-The original Assignment 3 table is carried forward here with its Code column.
-The component names are the original design names; see Architecture
-Verification for the differences between the design and actual folder layout.
+The first four rows carry forward the functional requirements and other columns
+from the [Assignment 3 table](./Documentation/A3.pdf) (page 8), with a Code
+column added. The SRS contains four numbered functional requirements; FR-5
+through FR-7 below are additional reconciled requirements, not original SRS
+requirements. Component and class names in the first four rows are the A3
+design names, not necessarily the actual implementation names; see
+[Architecture Verification](./ARCHITECTURE_VERIFICATION.md).
+
+Code cells identify the prototype implementation and use **not yet** for
+specific missing behavior. Timing is a target, not a guarantee: the local
+measurements and their limits are recorded in the
+[Testing Report](./TESTING_REPORT.md).
 
 | Requirement | Use case | Classes | Component | Diagrams | Code |
 |---|---|---|---|---|---|
-| FR-1: flight information | Flight Information | Flight, Gate, Schedule | FlightControlUI, FlightOperationsService, GateAssignmentService, DatabaseRepository | Class, sequence, activity | `api.py` `get_schedule`; `flight_operations_service/service.py` `FlightOperationsService.getPublicSchedule`; `flight_control_ui/passenger/src/main.ts` `renderFlights`, `loadFlights` |
-| FR-2: incoming notification | Notifying Grounds Crew | Gate, GateUpdate, GroundsCrew | FlightControlUI, GateAssignmentService, FlightOperationsService | Use case, class, sequence, activity | `api.py` `assign_gate`, `get_notifications`; `gate_assignment_service/service.py` `GateRegulator._assignFlight`; `external_integration_gateway/gateway.py` `NotificationDeliveryAdapter.deliver` |
-| FR-3: readiness notification | Notifying Flight Deck | ReadinessManager, GroundsCrew | FlightControlUI, FlightOperationsService | Use case, class, sequence, activity | `api.py` `record_readiness`; `database_repository/repository.py` `DatabaseRepository.saveGroundsCrewReadiness`; `flight_control_ui/grounds-crew/src/main.ts` readiness button handler |
-| FR-4: gate selection | Gate Selection | Gate, Schedule, GateUpdate | FlightControlUI, GateAssignmentService, FlightOperationsService, DatabaseRepository | Use case, class, sequence, activity | `api.py` `get_available_gates`, `assign_gate`; `gate_assignment_service/service.py` `GateAssignmentService.getAvailableGates`, `GateAssignmentService.assign` |
-| FR-5: atomic assignment | Gate Selection | Gate, GateUpdate | GateAssignmentService, DatabaseRepository | Not in the original A3 table | `gate_assignment_service/service.py` `GateRegulator._assignFlight`; `database_repository/repository.py` `DatabaseRepository.saveAssignment` |
-| FR-6: schedule updates | Flight Information | Flight, Schedule | FlightOperationsService, ExternalIntegrationGateway | Not in the original A3 table | `api.py` `apply_schedule_update`; `external_integration_gateway/gateway.py` `ExternalIntegrationGateway.applyScheduleUpdate`; `gate_assignment_service/service.py` `GateRegulator.applyExternalScheduleUpdate` |
-| FR-7: missing receipt alert | Notifying Grounds Crew | GateUpdate | DatabaseRepository | Not in the original A3 table | `api.py` `record_notification_receipts`; `database_repository/repository.py` `DatabaseRepository.recordOverdueNotifications` |
+| FR-1: Track flight information including flight number, airline, origin/destination, scheduled time, terminal, and gate; display sortable incoming and outgoing flights. | Flight Information | Flight, Gate, Schedule | FlightControlUI, FlightOperationsService, GateAssignmentService, DatabaseRepository | Class, sequence, activity | `api.py` → `get_schedule`; `flight_operations_service/service.py` → `FlightOperationsService.getPublicSchedule`; `flight_control_ui/passenger/src/main.ts` → `loadFlights`, `renderFlights`, `sortValue`. Separate flight-leg classification: **not yet**; the demo displays each record in both directions. |
+| FR-2: Send an incoming-flight notification when indicated by Flight Control, including flight number, terminal, gate, and ETA, within five seconds. | Notifying Grounds Crew | Gate, GateUpdate, GroundsCrew | FlightControlUI, GateAssignmentService, FlightOperationsService | Use case, class, sequence, activity | `flight_control_ui/flight-control/src/main.ts` → `assignGate`; `api.py` → `assign_gate`, `get_notifications`; `gate_assignment_service/service.py` → `GateRegulator._assignFlight`; `flight_control_ui/grounds-crew/src/main.ts` → `loadNotifications`. External push to crew devices: **not yet**; the crew page polls for in-app notifications. |
+| FR-3: Send notifications from Grounds Crew to Flight Deck and Flight Control within five seconds. | Notifying Flight Deck | ReadinessManager, GroundsCrew | FlightControlUI, FlightOperationsService | Use case, class, sequence, activity | `flight_control_ui/grounds-crew/src/main.ts` → readiness button click handler; `api.py` → `record_readiness`; `database_repository/repository.py` → `DatabaseRepository.saveGroundsCrewReadiness`; `flight_control_ui/flight-control/src/main.ts` and `flight_control_ui/flight-deck/index.html` → `loadAlerts`. External push: **not yet**; recipients use polling pages. |
+| FR-4: Allow Flight Control to select an unoccupied gate from a dropdown filtering terminals 1–4 and assign it to an incoming flight. | Gate Selection | Gate, Schedule, GateUpdate | FlightControlUI, GateAssignmentService, FlightOperationsService, DatabaseRepository | Use case, class, sequence, activity | `flight_control_ui/flight-control/src/main.ts` → `loadGates`, `assignGate`; `api.py` → `get_available_gates`, `assign_gate`; `gate_assignment_service/service.py` → `GateAssignmentService.getAvailableGates`, `GateAssignmentService.assign`. |
+| FR-5 (additional): Atomically persist an assignment and prevent a gate from being assigned to two flights. | Gate Selection | Gate, GateUpdate | GateAssignmentService, DatabaseRepository | Not in the original A3 table | `gate_assignment_service/service.py` → `GateRegulator._assignFlight`; `database_repository/repository.py` → `DatabaseRepository.saveAssignment`. |
+| FR-6 (additional): Accept external schedule updates and refresh local flight times and gate data. | Flight Information | Flight, Schedule | FlightOperationsService, ExternalIntegrationGateway | Not in the original A3 table | `api.py` → `apply_schedule_update`; `external_integration_gateway/gateway.py` → `ExternalIntegrationGateway.applyScheduleUpdate`; `gate_assignment_service/service.py` → `GateRegulator.applyExternalScheduleUpdate`. Live external feed and restoration of external schedule details after restart: **not yet**. |
+| FR-7 (additional): Alert Flight Control when no timely crew-page receipt or acknowledgement is recorded within three minutes. | Notifying Grounds Crew | GateUpdate | DatabaseRepository | Not in the original A3 table | `flight_control_ui/grounds-crew/src/main.ts` → `loadNotifications`; `api.py` → `record_notification_receipts`; `database_repository/repository.py` → `DatabaseRepository.recordOverdueNotifications`; `api.py` → `get_alerts`. Verification that a person actually read the message: **not yet**; page receipt is a technical proxy. |
 
-FR-1's demonstration shows each supplied record in both directions rather than
-classifying separate flight legs. FR-3's UI reports against a selected crew
-assignment; the legacy crew-only API remains available for compatibility.
-These code entries do not imply that every production integration is complete.
-The updated logical view in Architecture Verification also shows the legacy
-compatibility methods retained alongside the original A2 class methods.
+A3 specifies five seconds for FR-2; the [SRS](./Documentation/SRS.pdf) specifies
+15 seconds. The selected prototype target is five seconds. FR-3's UI reports
+against a selected crew assignment; the legacy crew-only API remains available
+for compatibility. The updated logical view in Architecture Verification also
+shows the legacy methods retained alongside the original A2 class methods.
 
 ### Current implementation and test evidence
 

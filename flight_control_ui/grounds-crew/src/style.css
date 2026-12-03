@@ -101,6 +101,31 @@ button:disabled {
   margin: 4px 0;
 }
 
+.notification-badge {
+  display: inline-block;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notification-badge[data-status="ready"] {
+  background: #d4edda;
+  color: #155724;
+}
+
+.notification-badge[data-status="pending"] {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.notification-badge[data-status="reassignment"] {
+  background: #f8d7da;
+  color: #721c24;
+  font-weight: 700;
+}
+
 .error {
   background: #fff1f1;
   border: 1px solid #e5aaaa;
@@ -119,3 +144,4 @@ button:disabled {
     flex-direction: column;
   }
 }
+

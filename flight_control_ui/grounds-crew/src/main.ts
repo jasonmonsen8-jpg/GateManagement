@@ -91,32 +91,6 @@ function formatTime(value: string | null): string {
   }).format(new Date(value))
 }
 
-async function acknowledge(notificationId: string): Promise<void> {
-  const crewIdValue = Number.parseInt(crewId.value, 10)
-  if (!Number.isInteger(crewIdValue) || crewIdValue < 1) {
-    notificationError.textContent = 'Enter a valid crew ID'
-    notificationError.hidden = false
-    return
-  }
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  }
-  const response = await fetch(
-    `/api/notifications/${encodeURIComponent(notificationId)}/acknowledge`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ crewId: crewIdValue }),
-    },
-  )
-  if (!response.ok) {
-    const result = await response.json()
-    throw new Error(result.detail || 'Acknowledgement failed')
-  }
-  await loadNotifications()
-}
-
 async function loadNotifications(): Promise<void> {
   if (notificationsLoading) return
   notificationsLoading = true
@@ -136,27 +110,49 @@ async function loadNotifications(): Promise<void> {
 
     const assignments = notifications.filter((notification) => notification.recipientCrewId === selectedCrewId)
       .sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt))
-    const optionsSnapshot = JSON.stringify(assignments.map(({ notificationId, flightNumber, terminal, gateId }) =>
+    
+    // Deduplicate notifications by flight number, keeping only the most recent for each flight
+    const seenFlights = new Set<string>()
+    const uniqueNotifications = assignments.filter((notification) => {
+      if (seenFlights.has(notification.flightNumber)) {
+        return false
+      }
+      seenFlights.add(notification.flightNumber)
+      return true
+    })
+    const optionsSnapshot = JSON.stringify(uniqueNotifications.map(({ notificationId, flightNumber, terminal, gateId }) =>
       [notificationId, flightNumber, terminal, gateId]))
     if (optionsSnapshot !== assignmentOptionsSnapshot) {
       const selected = readinessAssignment.value
       readinessAssignment.replaceChildren(new Option('Select an assignment', ''))
-      for (const assignment of assignments) {
+      for (const assignment of uniqueNotifications) {
         readinessAssignment.add(new Option(
           `${assignment.flightNumber} — Gate ${assignment.gateId} (Terminal ${assignment.terminal})`,
           assignment.notificationId,
         ))
       }
-      readinessAssignment.value = assignments.some((assignment) => assignment.notificationId === selected)
+      readinessAssignment.value = uniqueNotifications.some((assignment) => assignment.notificationId === selected)
         ? selected
-        : assignments[0]?.notificationId || ''
+        : uniqueNotifications[0]?.notificationId || ''
       assignmentOptionsSnapshot = optionsSnapshot
     }
 
-    if (notifications.length === 0) {
+    if (uniqueNotifications.length === 0) {
       notificationList.innerHTML = '<p>No incoming flight notifications.</p>'
     } else {
-      notificationList.innerHTML = notifications.map((notification) => `
+      notificationList.innerHTML = uniqueNotifications.map((notification) => {
+        let badgeStatus = 'pending'
+        let badgeText = 'Pending Readiness'
+        
+        if (notification.status === 'Maintenance') {
+          badgeStatus = 'reassignment'
+          badgeText = 'Gate Unavailable - Reassign'
+        } else if (notification.acknowledged) {
+          badgeStatus = 'ready'
+          badgeText = 'Ready'
+        }
+        
+        return `
         <article class="notification">
           <div>
             <p class="notification-status">${escapeHtml(notification.status)}</p>
@@ -164,32 +160,14 @@ async function loadNotifications(): Promise<void> {
             <p>Terminal ${escapeHtml(notification.terminal)} — Gate ${escapeHtml(notification.gateId)}</p>
             <p>ETA ${escapeHtml(formatTime(notification.eta))}</p>
           </div>
-          <button
-            type="button"
-            data-acknowledge="${escapeHtml(notification.notificationId)}"
-            ${notification.acknowledged ? 'disabled' : ''}
-          >
-            ${notification.acknowledged ? 'Acknowledged' : 'Acknowledge arrival'}
-          </button>
+          <span class="notification-badge" data-status="${badgeStatus}">
+            ${badgeText}
+          </span>
         </article>
-      `).join('')
+      `
+      }).join('')
 
-      notificationList.querySelectorAll<HTMLButtonElement>('[data-acknowledge]').forEach((button) => {
-        button.addEventListener('click', () => {
-          const notificationId = button.dataset.acknowledge
-          if (!notificationId) {
-            return
-          }
-          void acknowledge(notificationId).catch((error: unknown) => {
-            notificationError.textContent = error instanceof Error
-              ? error.message
-              : 'Acknowledgement failed'
-            notificationError.hidden = false
-          })
-
-        })
-      })
-      const unreceived = notifications.filter((notification) => !notification.received)
+      const unreceived = uniqueNotifications.filter((notification) => !notification.received)
       for (let index = 0; index < unreceived.length; index += 500) {
         const receipt = await fetch('/api/notifications/receipts', {
           method: 'POST',
@@ -244,6 +222,7 @@ readinessButton.addEventListener('click', async () => {
       throw new Error(result.detail || 'Readiness submission failed')
     }
     readinessResult.textContent = `Crew ${crewIdValue} marked ready`
+    await loadNotifications()
   } catch (error) {
     readinessResult.textContent = error instanceof Error
       ? error.message

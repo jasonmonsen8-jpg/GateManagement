@@ -34,7 +34,19 @@ h2 {
 
 .control-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(280px, 0.65fr);
+  grid-template-columns: minmax(280px, 0.4fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.alerts-panel {
+  height: fit-content;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.flights-and-assignment {
+  display: flex;
+  flex-direction: column;
   gap: 20px;
 }
 
@@ -120,4 +132,25 @@ th {
   .control-grid {
     grid-template-columns: 1fr;
   }
+
+  .alerts-panel {
+    max-height: none;
+  }
+}
+
+#alerts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#alerts-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid #e6edf2;
+  font-size: 0.9em;
+  color: #34526b;
+}
+
+#alerts-list li:last-child {
+  border-bottom: none;
 }

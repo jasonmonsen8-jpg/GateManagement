@@ -97,7 +97,7 @@ test('Assignment propagates across Passenger and Grounds Crew UI', async ({ page
   }).toMatchObject({ received: true, acknowledged: false })
 })
 
-test('Grounds Crew acknowledges an arrival and signals readiness', async ({ page, request }) => {
+test('Grounds Crew signals readiness which automatically acknowledges the notification', async ({ page, request }) => {
   const assignment = await request.post('/api/gates/C3/assign', {
     data: { flightNumber: 'WL101', landingConditionsConfirmed: true, crewId: 7 },
   })
@@ -105,19 +105,18 @@ test('Grounds Crew acknowledges an arrival and signals readiness', async ({ page
   await page.goto('/grounds-crew/')
   await page.locator('#crew-id').fill('7')
 
-  const notificationButtons = page.getByRole('button', { name: 'Acknowledge arrival' })
-  await notificationButtons.first().waitFor()
-  await notificationButtons.first().click()
-
-  await expect(
-    page.getByRole('button', { name: 'Acknowledged' }).first()
-  ).toBeVisible()
+  const readyBadge = page.getByText('Pending Readiness').first()
+  await readyBadge.waitFor()
+  await expect(readyBadge).toBeVisible()
 
   await expect(page.getByLabel('Flight and gate assignment')).toHaveValue(/.+/)
   await expect(page.getByLabel('Flight and gate assignment')).toContainText('WL101 — Gate C3 (Terminal 3)')
   await page.locator('#checklist').fill('Bags secured\nAircraft inspected\nCrew ready')
   await page.getByRole('button', { name: 'Signal readiness' }).click()
   await expect(page.getByText('Crew 7 marked ready')).toBeVisible()
+
+  await expect(page.getByText('Ready').first()).toBeVisible()
+
   const alerts = await request.get('/api/alerts?recipient=flight_deck')
   expect(await alerts.json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ message: 'Crew 7 reports departure readiness for flight WL101, terminal 3, gate C3.' }),

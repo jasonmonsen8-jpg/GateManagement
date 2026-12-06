@@ -492,23 +492,27 @@ def create_app(
 			if regulator.repository is not None
 			else receivedNotifications
 		)
-		return [
-			{
-				"notificationId": update.updateId,
-				"flightNumber": update.flightId,
-				"terminal": update.terminal,
-				"gateId": update.gateId,
-				"eta": update.eta,
-				"sentAt": update.timestamp,
-				"status": update.status.value,
-				"acknowledged": update.updateId in acknowledged,
-				"received": update.updateId in received,
-				"recipientCrewId": update.crewId,
-			}
-			for update in updates
-			if update.updateType is UpdateType.ASSIGNMENT
-			and (crewId is None or update.crewId == crewId)
-		]
+		result = []
+		for update in updates:
+			if update.updateType is UpdateType.ASSIGNMENT and (crewId is None or update.crewId == crewId):
+				status = update.status.value
+				# If the gate is under maintenance, override status to "Maintenance"
+				gate = regulator.gates.get(update.gateId)
+				if gate is not None and gate.gateStatus is GateStatus.MAINTENANCE:
+					status = "Maintenance"
+				result.append({
+					"notificationId": update.updateId,
+					"flightNumber": update.flightId,
+					"terminal": update.terminal,
+					"gateId": update.gateId,
+					"eta": update.eta,
+					"sentAt": update.timestamp,
+					"status": status,
+					"acknowledged": update.updateId in acknowledged,
+					"received": update.updateId in received,
+					"recipientCrewId": update.crewId,
+				})
+		return result
 
 	@app.post("/api/notifications/receipts")
 	def record_notification_receipts(
@@ -564,6 +568,12 @@ def create_app(
 			)
 			if not saved:
 				raise HTTPException(status_code=409, detail="This crew assignment is no longer active")
+			if request.notificationId is not None:
+				regulator.repository.saveNotificationAcknowledgement(
+					request.notificationId,
+					crewId,
+					recordedAt,
+				)
 		else:
 			with regulator._lock:
 				message = f"Crew {crewId} reports departure readiness."
@@ -587,6 +597,7 @@ def create_app(
 						f"Crew {crewId} reports departure readiness for flight {update.flightId}, "
 						f"terminal {update.terminal}, gate {update.gateId}."
 					)
+					acknowledgedNotifications.add(request.notificationId)
 				for recipient in ("flight_control", "flight_deck"):
 					inMemoryAlerts.append({
 						"alertId": str(uuid4()),

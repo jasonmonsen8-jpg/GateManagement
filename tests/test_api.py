@@ -917,6 +917,34 @@ def test_departure_does_not_clear_reported_gate_maintenance(tmp_path, persistent
 
 
 @pytest.mark.parametrize("persistent", [False, True])
+def test_notification_status_changes_to_maintenance_when_gate_reported_unavailable(tmp_path, persistent) -> None:
+	repository = DatabaseRepository(tmp_path / "gate-maintenance-notification.sqlite3") if persistent else None
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[Flight("WL101", "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))],
+		repository=repository,
+	)
+	with TestClient(app) as client:
+		# Assign gate and verify notification status is not Maintenance
+		assert client.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7,
+		}).status_code == 200
+		notifications_before = client.get("/api/notifications", params={"crewId": 7}).json()
+		assert len(notifications_before) == 1
+		assert notifications_before[0]["status"] != "Maintenance"
+		notification_id = notifications_before[0]["notificationId"]
+		
+		# Report gate issue
+		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification_id}).status_code == 200
+		
+		# Verify notification status changes to Maintenance
+		notifications_after = client.get("/api/notifications", params={"crewId": 7}).json()
+		assert len(notifications_after) == 1
+		assert notifications_after[0]["status"] == "Maintenance"
+		assert notifications_after[0]["notificationId"] == notification_id
+
+
+@pytest.mark.parametrize("persistent", [False, True])
 def test_assignment_readiness_identifies_gate_and_rejects_stale_or_other_crew(tmp_path, persistent) -> None:
 	repository = DatabaseRepository(tmp_path / "readiness.sqlite3") if persistent else None
 	flight = Flight(
@@ -960,6 +988,40 @@ def test_assignment_readiness_identifies_gate_and_rejects_stale_or_other_crew(tm
 		assert client.post("/api/grounds-crew/7/readiness", json={
 			"checklist": "Ready", "notificationId": current_id,
 		}).status_code == 409
+
+
+def test_signaling_readiness_automatically_acknowledges_notification(tmp_path) -> None:
+	repository = DatabaseRepository(tmp_path / "auto_ack.sqlite3")
+	flight = Flight(
+		flightNumber="WL101", origin="SLC",
+		scheduledArrival=utc_now() + timedelta(minutes=15),
+		scheduledDeparture=utc_now() + timedelta(hours=2),
+	)
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		flights=[flight], repository=repository,
+	)
+	with TestClient(app) as client:
+		assignment = client.post(
+			"/api/gates/A1/assign",
+			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7},
+		)
+		assert assignment.status_code == 200
+		notifications = client.get("/api/notifications", params={"crewId": 7}).json()
+		notification_id = notifications[0]["notificationId"]
+		assert not notifications[0]["acknowledged"]
+
+		readiness = client.post("/api/grounds-crew/7/readiness", json={
+			"checklist": "Ready for departure",
+			"notificationId": notification_id,
+		})
+		assert readiness.status_code == 200
+
+		updated_notifications = client.get("/api/notifications", params={"crewId": 7}).json()
+		assert updated_notifications[0]["acknowledged"]
+
+		acknowledgements = client.get("/api/notifications/acknowledgements").json()
+		assert notification_id in acknowledgements
 
 
 def test_overdue_alert_distinguishes_receipt_from_acknowledgement(tmp_path) -> None:

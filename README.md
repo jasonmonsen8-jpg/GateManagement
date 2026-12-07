@@ -5,18 +5,18 @@ flight, Grounds Crew receives and acknowledges the notification, and the
 Passenger board displays the assignment. Flight Control and Flight Deck can
 also view in-app readiness alerts.
 
-## Quick Start
+**Repository:** [github.com/jasonmonsen8-jpg/GateManagement](https://github.com/jasonmonsen8-jpg/GateManagement)
 
-1. **Install prerequisites:** [Git](https://git-scm.com/downloads),
-   [Python 3.12](https://www.python.org/downloads/) (including `venv` and `pip`),
-   and [Node.js with npm](https://nodejs.org/en/download) (Node 20.19+ in the
-   20.x line, or 22.12+). On Windows, install the Python launcher and select
-   the option to add Python to PATH. On Linux, install your distribution's
-   Python venv package if necessary. Open a new terminal after installation.
-   Use a browser and ensure ports 8000, 5173, 5174, and 5175 are free.
-   No separate database server or Docker is needed.
+## Quick Start: Run locally in 5 steps
 
-2. **Clone and enter the repository** (PowerShell or bash/zsh):
+1. **Install:** [Git](https://git-scm.com/downloads),
+   [Python 3.12](https://www.python.org/downloads/) with `venv` and `pip`, and
+   [Node.js with npm](https://nodejs.org/en/download) (Node 20.19+ in the 20.x
+   line, or 22.12+). On Windows, install the Python launcher and add Python to
+   PATH. On Linux, install the distribution's Python venv package if needed.
+   No separate database server or Docker is required.
+
+2. **Clone the repository:**
 
    ```sh
    cd ~
@@ -24,8 +24,7 @@ also view in-app readiness alerts.
    cd GateManagement
    ```
 
-3. **Create and activate a virtual environment and install Python dependencies**
-   from the repository root. Choose the commands for your shell:
+3. **Install the Python dependencies** from the repository root:
 
    Windows PowerShell:
 
@@ -40,8 +39,7 @@ also view in-app readiness alerts.
    and continue with the activation and install commands.
 
    If PowerShell blocks activation, run `Set-ExecutionPolicy -Scope Process
-   -ExecutionPolicy Bypass` in this terminal and retry activation. On macOS or
-   Linux (bash/zsh):
+   -ExecutionPolicy Bypass` in this terminal and retry. On macOS or Linux:
 
    ```sh
    python3.12 -m venv venv
@@ -49,38 +47,45 @@ also view in-app readiness alerts.
    python -m pip install -r requirements-dev.txt
    ```
 
-4. **Install and build all three frontends** from the repository root. The API
-   mounts their `dist` directories at startup, so even when using Vite's dev
-   servers all three builds must exist first. These `cd` and `npm` commands work
-   in PowerShell and bash/zsh. If PowerShell blocks `npm`, run
-   `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that terminal:
-
-   ```sh
-   cd flight_control_ui
-   cd passenger
-   npm install
-   npm run build
-   cd ..
-   cd flight-control
-   npm install
-   npm run build
-   cd ..
-   cd grounds-crew
-   npm install
-   npm run build
-   cd ..
-   cd ..
-   ```
-
-5. **Start the SQLite API** from the repository root in the activated Python
-   terminal and leave it running. SQLite is the only supported database. The
-   commands below also clear any authentication
-   and webhook settings in this terminal for the local demo.
+4. **Install and build the three frontends.** First clear any split-deployment
+   API URL in this terminal:
 
    Windows PowerShell:
 
    ```powershell
-   foreach ($name in @("GATE_API_TOKEN", "GATE_JWT_SECRET", "GATE_JWT_PUBLIC_KEY", "FLIGHT_CONTROL_API_TOKEN", "FLIGHT_DECK_API_TOKEN", "GROUNDS_CREW_API_TOKEN", "SCHEDULE_SYSTEM_API_TOKEN", "GATE_NOTIFICATION_WEBHOOK_URL")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+   $env:VITE_API_BASE_URL = ""
+   ```
+
+   macOS/Linux:
+
+   ```sh
+   export VITE_API_BASE_URL=""
+   ```
+
+   Then run these commands from the repository root in either shell:
+
+   ```sh
+   npm --prefix flight_control_ui/passenger install
+   npm --prefix flight_control_ui/passenger run build
+   npm --prefix flight_control_ui/flight-control install
+   npm --prefix flight_control_ui/flight-control run build
+   npm --prefix flight_control_ui/grounds-crew install
+   npm --prefix flight_control_ui/grounds-crew run build
+   ```
+
+   The API serves these builds and needs all three `dist` directories at
+   startup. If PowerShell blocks npm, run `Set-ExecutionPolicy -Scope Process
+   -ExecutionPolicy Bypass` in this terminal.
+
+5. **Start the app.** From the repository root, with the virtual environment
+   active, use the commands for your shell. They start `api:app` from
+   [`api.py`](./api.py), seed demo flights, and clear deployment-specific
+   authentication, database, and webhook settings for this terminal:
+
+   Windows PowerShell:
+
+   ```powershell
+   foreach ($name in @("API_ONLY", "DATABASE_PATH", "GATE_API_TOKEN", "GATE_JWT_SECRET", "GATE_JWT_PUBLIC_KEY", "FLIGHT_CONTROL_API_TOKEN", "FLIGHT_DECK_API_TOKEN", "GROUNDS_CREW_API_TOKEN", "SCHEDULE_SYSTEM_API_TOKEN", "GATE_NOTIFICATION_WEBHOOK_URL")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
    $env:GATE_DEMO_MODE = "1"
    $env:GATE_MANAGEMENT_DATABASE = "gate-management.sqlite3"
    python -m uvicorn api:app --host 127.0.0.1 --port 8000
@@ -89,68 +94,49 @@ also view in-app readiness alerts.
    macOS/Linux (bash/zsh):
 
    ```sh
-   unset GATE_API_TOKEN GATE_JWT_SECRET GATE_JWT_PUBLIC_KEY FLIGHT_CONTROL_API_TOKEN FLIGHT_DECK_API_TOKEN GROUNDS_CREW_API_TOKEN SCHEDULE_SYSTEM_API_TOKEN GATE_NOTIFICATION_WEBHOOK_URL
+   unset API_ONLY DATABASE_PATH GATE_API_TOKEN GATE_JWT_SECRET GATE_JWT_PUBLIC_KEY FLIGHT_CONTROL_API_TOKEN FLIGHT_DECK_API_TOKEN GROUNDS_CREW_API_TOKEN SCHEDULE_SYSTEM_API_TOKEN GATE_NOTIFICATION_WEBHOOK_URL
    export GATE_DEMO_MODE=1
    export GATE_MANAGEMENT_DATABASE=gate-management.sqlite3
    python -m uvicorn api:app --host 127.0.0.1 --port 8000
    ```
 
-   Check [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health):
-   it should report `{"status":"ok","database":"sqlite"}`. Keep the terminal
-   open; stop the server with Ctrl+C.
+   Keep the terminal open and visit:
 
-6. **Start the three frontend dev servers** in three additional terminals,
-   each starting in a new terminal. If needed, use the same PowerShell
-   execution-policy command in each new terminal. Leave each running (Ctrl+C
-   stops it).
+   - [Flight Control](http://127.0.0.1:8000/flight-control/)
+   - [Grounds Crew](http://127.0.0.1:8000/grounds-crew/)
+   - [Passenger Flight Board](http://127.0.0.1:8000/passenger/)
+   - [Flight Deck](http://127.0.0.1:8000/flight-deck/)
 
-   ```sh
-   cd ~
-   cd GateManagement
-   cd flight_control_ui
-   cd passenger
-   npm run dev
-   ```
+   [Health](http://127.0.0.1:8000/health) should report
+   `{"status":"ok","database":"sqlite"}`. Stop the app with Ctrl+C.
 
-   ```sh
-   cd ~
-   cd GateManagement
-   cd flight_control_ui
-   cd flight-control
-   npm run dev
-   ```
-
-   ```sh
-   cd ~
-   cd GateManagement
-   cd flight_control_ui
-   cd grounds-crew
-   npm run dev
-   ```
-
-   Vite proxies `/api` to port 8000. If a port is already in use Vite may pick
-   another port; free the listed ports and restart to use the URLs below.
+For frontend development, optionally start each Vite dev server in a separate
+terminal from the repository root using `npm --prefix flight_control_ui/passenger
+run dev`, `npm --prefix flight_control_ui/flight-control run dev`, or
+`npm --prefix flight_control_ui/grounds-crew run dev`. Keep the API running;
+Vite proxies `/api` to port 8000. The dev servers normally use ports 5173,
+5174, and 5175 respectively and may select other ports if those are occupied.
 
 ## Core Use Case Walkthrough
 
-With all four servers running, the demo seeds flights `WL101` (SLC to DEN),
+With the API running, the demo seeds flights `WL101` (SLC to DEN),
 `WL202` (SLC to PHX), and `WL303` (SLC to LAS), available gates `A1`, `B2`,
 and `C3`, and maintenance gate `D4` at API startup. Use either additional
 flight to repeat the assignment and maintenance exception with a different
 flight; each flight can be assigned only until it has departed.
 
-1. Open [Flight Control](http://localhost:5174/flight-control/). Under **Prepare
+1. Open [Flight Control](http://127.0.0.1:8000/flight-control/). Under **Prepare
    the assignment**, select gate `A1 — Terminal 1`, enter `1` for **Grounds
    Crew ID**, and check **I confirm landing conditions** for `WL101`. Under
    **Select and send**, select `WL101` and click **Assign gate**. Expect
    `Assigned A1 to WL101` and the flight row to show terminal 1 and gate A1.
-2. Open [Grounds Crew](http://localhost:5175/grounds-crew/). The notification
+2. Open [Grounds Crew](http://127.0.0.1:8000/grounds-crew/). The notification
    shows flight WL101, terminal 1, gate A1, and ETA. With Crew ID `1`, click
    **Acknowledge arrival**; the button changes to **Acknowledged**. Under
    **Departure readiness**, confirm the **Flight and gate assignment** shows
    WL101, terminal 1, and gate A1. Click **Signal readiness** with the
    prefilled checklist and see `Crew 1 marked ready`.
-3. Open the [Passenger Flight Board](http://localhost:5173/passenger/); the
+3. Open the [Passenger Flight Board](http://127.0.0.1:8000/passenger/); the
    WL101 row shows terminal 1 and gate A1. Use **Flight direction** to switch
    between arrival and departure times, and click a column heading to sort.
    Open pages refresh every second; reload to see changes immediately.

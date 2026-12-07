@@ -189,12 +189,11 @@ restart the API before attempting an assignment.
 SQLite retains reported gate maintenance, gate assignments, departures, notification updates, page
 receipts, acknowledgements, readiness records, and alerts across API restarts. Demo flight details are
 recreated on startup; external schedule time and airline changes are not
-persisted. A fresh
-clone starts with no database. To repeat the walkthrough with an empty history,
-stop the API and delete `gate-management.sqlite3` before restarting. Do not
-delete a database containing data you need. Databases created by older versions
-retain their history, but existing history is not converted into current gate
-assignments.
+persisted. A fresh clone starts with no database. To repeat the walkthrough
+with an empty history, stop the API and start it with a new database path; keep
+the previous database if its history is needed. See the split deployment reset
+instructions below. Databases created by older versions retain their history,
+but existing history is not converted into current gate assignments.
 Grounds Crew sees notifications for the Crew ID entered on its page. Legacy
 notifications created before crew IDs were stored remain available through
 the unfiltered API but do not appear in a crew-specific list.
@@ -331,7 +330,178 @@ they do not require the Vite servers. Flight Deck is always served at
 
 ### Split deployment: Render and Oracle
 
-The split deployment is a course demo, not a production airport system.
+This course demo runs the Flight Control and Grounds Crew static sites on
+Render, and FastAPI with SQLite on an Oracle Ubuntu VM. A Cloudflare Quick
+Tunnel provides a temporary HTTPS address without a domain or Cloudflare
+account:
+
+```
+Browser -> Render site -> Cloudflare HTTPS tunnel -> VM localhost:8000 -> SQLite
+```
+
+**Security and availability:** This is not a production deployment. There is
+no application sign-in: anyone with the tunnel URL can read and modify demo
+data. HTTPS and CORS do not provide authorization. Use only synthetic data and
+do not expose the API without independently verified access controls. Quick
+Tunnels have no uptime guarantee; their hostname changes when recreated.
+See [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+The Passenger and Flight Deck pages are not included in this API-only
+deployment.
+
+#### 1. Prepare the Oracle VM
+
+SSH into the Ubuntu VM using your Oracle-provided SSH key and public IP. Do not
+share the private key. Use Python 3.12 with `venv` and `pip`; the Ubuntu 20.04
+system Python 3.8 is too old for this project. Ubuntu 20.04 is past standard
+security support and needs a separate security-maintenance or migration plan.
+Do not replace Ubuntu's system Python.
+
+Clone the repository if needed, or update an existing clean checkout:
+
+```sh
+cd ~
+git clone https://github.com/jasonmonsen8-jpg/GateManagement.git
+cd GateManagement
+```
+
+For an existing checkout, use `cd ~/GateManagement` and `git pull --ff-only`
+instead. Make sure the deployment branch contains the intended changes.
+
+If Python 3.12 is already installed, create the virtual environment and
+install dependencies. If `venv312` already exists, confirm it uses Python
+3.12 before reusing it rather than overwriting it:
+
+```sh
+cd ~/GateManagement
+python3.12 -m venv venv312
+source venv312/bin/activate
+python --version
+python -m pip install -r requirements-dev.txt
+```
+
+If `python3.12` is not on `PATH`, use its full path. In the tested Ubuntu
+20.04 VM, it was built from the
+[official Python 3.12.16 source](https://www.python.org/downloads/release/python-31216/)
+into `~/.local/python-3.12.16`, so the venv command was:
+
+```sh
+~/.local/python-3.12.16/bin/python3.12 -m venv venv312
+```
+
+For that older VM, the following is one way to build Python without changing
+the system interpreter. A build may take a long time; use tmux so an SSH
+disconnect does not stop it. Review the official release page for a newer
+security release and its checksum before repeating this later.
+
+```sh
+sudo apt update
+sudo apt install -y build-essential curl xz-utils tmux libssl-dev zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev libffi-dev liblzma-dev
+tmux new -s python-build
+```
+
+Inside that session:
+
+```sh
+BUILD_DIR="$(mktemp -d "$HOME/python-build-XXXXXXXX")" &&
+cd "$BUILD_DIR" &&
+curl -fsSLO https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz &&
+echo "b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c  Python-3.12.16.tar.xz" | sha256sum -c - &&
+tar -xf Python-3.12.16.tar.xz &&
+cd Python-3.12.16 &&
+./configure --prefix="$HOME/.local/python-3.12.16" &&
+make &&
+make install &&
+~/.local/python-3.12.16/bin/python3.12 --version
+```
+
+After it finishes, exit the build session and create the `venv312` environment
+as shown above. If an install fails, resolve the reported error before starting
+the API. `No module named uvicorn` means the active Python environment does not
+have the required dependencies.
+
+#### 2. Start the backend
+
+Install `tmux` if needed, then create a backend session:
+
+```sh
+sudo apt install -y tmux
+tmux new -s gate-api
+```
+
+Inside it, start the API from the repository root:
+
+```sh
+cd ~/GateManagement
+source venv312/bin/activate
+mkdir -p ~/gate-management-data
+export API_ONLY=true
+export GATE_DEMO_MODE=1
+export DATABASE_PATH="$HOME/gate-management-data/gate-management.sqlite3"
+export CORS_ORIGINS="https://groundscrew.onrender.com,https://gatemanagement-4glx.onrender.com"
+python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Keep the process running. `API_ONLY=true` skips frontend mounts and disables
+API documentation, so frontend builds are not needed on the VM. Use one worker:
+some state is process-local. `DATABASE_PATH` selects the SQLite file outside the
+checkout and takes precedence over `GATE_MANAGEMENT_DATABASE`. If you change
+it for a reset, use the new path for subsequent restarts. Add other exact
+frontend origins to `CORS_ORIGINS` as a comma-separated list if needed.
+
+In another SSH session, verify the backend:
+
+```sh
+curl -i --max-time 5 http://127.0.0.1:8000/health
+curl -i --max-time 5 -H "Origin: https://groundscrew.onrender.com" http://127.0.0.1:8000/api/notifications?crewId=1
+```
+
+Health should report `{"status":"ok","database":"sqlite"}`. The API response
+should include `Access-Control-Allow-Origin` matching the requested Render
+origin. The `/health` response identifies the configured repository; it does
+not by itself verify a complete read/write workflow.
+
+#### 3. Start the HTTPS tunnel
+
+Keep the backend listening on `127.0.0.1`. Do not open port 8000 in the Oracle
+VCN or VM firewall; the tunnel connects outbound. Use a separate SSH session
+and tmux session for the tunnel:
+
+```sh
+tmux new -s gate-tunnel
+```
+
+If `cloudflared` is not installed, download the official binary for the VM's
+architecture:
+
+```sh
+case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) echo "Unsupported architecture"; ARCH="" ;; esac
+if [ -n "$ARCH" ]; then mkdir -p ~/bin && curl -fL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$ARCH" -o ~/bin/cloudflared && chmod +x ~/bin/cloudflared; fi
+```
+
+Start the tunnel and leave it running:
+
+```sh
+~/bin/cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Copy the `https://...trycloudflare.com` address printed near the beginning of
+the output, and open `<tunnel-url>/health` in a browser. A registered tunnel
+connection confirms the Cloudflare connection; check `/health` separately to
+confirm the backend responds. If provisioning returns 429, wait briefly and
+retry; Quick Tunnels are not guaranteed to be available.
+
+To find a URL that has scrolled out of view, in a separate SSH session run:
+
+```sh
+tmux list-panes -a -F '#{pane_id} #{pane_current_command}' | while read -r pane cmd; do if [ "$cmd" = "cloudflared" ]; then tmux capture-pane -p -t "$pane" -S -2000 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | sort -u; fi; done
+```
+
+This may show old URLs as well as the current one. Test each `/health` and use
+the one that responds for this VM. Do not restart the tunnel just to find its
+URL.
+
+#### 4. Configure Render
+
 Create two Render Static Sites from this repository:
 
 | Site | Root directory | Build command | Publish directory |
@@ -339,45 +509,72 @@ Create two Render Static Sites from this repository:
 | Flight Control | `flight_control_ui/flight-control` | `npm install && npm run build` | `dist` |
 | Grounds Crew | `flight_control_ui/grounds-crew` | `npm install && npm run build` | `dist` |
 
-Set `VITE_API_BASE_URL=https://159.54.158.17` on **each** Render site, then
-redeploy. This value is public, not a secret. The address must serve a valid,
-browser-trusted HTTPS certificate for that IP; a self-signed certificate will
-not work. The setting is embedded at build time. An unset value keeps the
-existing same-origin local behavior. The builds use relative asset URLs so
-they work both at a Render site root and under FastAPI's local subpaths.
-Both sites use `flight_control_ui/shared/`; include that directory in each
-site's Render build filters so changes to it trigger both builds.
+For **each** site, under Environment set `VITE_API_BASE_URL` to the current
+plain tunnel URL, for example `https://example.trycloudflare.com`. Do not include
+`/health`, quotation marks, a Markdown link, or `VITE_API_BASE_URL=` in the
+value field. Save and redeploy both sites: Vite embeds the value at build time.
+The value is public and must not contain credentials. An unset value keeps
+same-origin local behavior.
 
-On the Oracle VM, configure these environment variables for the backend
-service (not on Render):
+The builds use relative asset URLs for both Render roots and FastAPI's local
+subpaths. Both sites import `flight_control_ui/shared/`; include it in any
+Render build filters. If legacy API token or JWT settings are enabled on the
+VM, selected mutations require tokens, which these frontends do not supply.
 
-| Variable | Value |
-| --- | --- |
-| `API_ONLY` | `true` (required; disables static mounts and API documentation) |
-| `DATABASE_PATH` | `/var/lib/gate-management/gate-management.sqlite3` |
-| `CORS_ORIGINS` | `https://groundscrew.onrender.com,https://gatemanagement-4glx.onrender.com,http://localhost:5173,http://localhost:5174,http://localhost:5175,http://127.0.0.1:5173,http://127.0.0.1:5174,http://127.0.0.1:5175` |
-| `GATE_DEMO_MODE` | `1`, if you want the sample flights and gates |
+#### 5. Operate, test, and reset
 
-`DATABASE_PATH` takes precedence over the existing `GATE_MANAGEMENT_DATABASE`
-setting. Create the database directory outside the checkout and give the
-service account permission to write there.
+Before a demo, verify local and tunnel `/health`, open both Render sites, and
+test a Flight Control gate assignment and its Grounds Crew notification and
+readiness response. A successful health check alone does not establish that
+the workflow or browser CORS works.
 
-Start `uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1` behind an
-HTTPS reverse proxy. Keep port 8000 closed externally in both the Oracle VCN
-and VM firewall. The proxy must terminate TLS with a trusted, automatically
-renewed IP certificate.
+The demo arrivals are generated approximately 30 minutes after backend
+startup; the browser displays them in its local time zone. Restarting the
+backend refreshes these times, but existing assignments, departures,
+notifications, and other SQLite records remain. Assignments are allowed only
+from 30 minutes before arrival through arrival.
 
-**Security:** Without configured legacy tokens, anyone who can reach the API
-can read and modify demo data. CORS and HTTPS do not restrict access to
-authorized users. Do not expose this API publicly without an independently
-verified access-control layer; use only demo data. If legacy API token or JWT
-settings are configured, selected mutations still require tokens, which these
-frontends do not supply.
+For a complete reset, stop the backend gracefully, **leave the tunnel running**,
+and restart the backend using a new database file. For example, in the backend
+session after stopping Uvicorn with Ctrl+C:
 
-The Passenger and Flight Deck pages are not included in this
-API-only split deployment. SQLite WAL is not enabled automatically; verify
-the deployed SQLite library has the WAL-reset fix before considering it.
-Keep backups separately and test restores with `sqlite_backup.py`.
+```sh
+DATABASE_PATH="$(mktemp "$HOME/gate-management-data/demo-XXXXXXXX.sqlite3")" &&
+export DATABASE_PATH &&
+echo "$DATABASE_PATH" &&
+python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+The other environment variables from step 2 must still be set. Record the new
+path and use it on later backend restarts. This creates a fresh database and
+preserves the previous file; it does not delete or back up that file. For a
+consistent backup and restore test, use `sqlite_backup.py` as described above.
+SQLite WAL is not enabled automatically; verify the deployed SQLite library
+has the WAL-reset fix before considering it.
+
+To detach from tmux without stopping a running process, press Ctrl+B, then D.
+Use `tmux ls` and `tmux attach -t <session-name>` to reconnect. An SSH
+disconnect does not stop processes running in tmux, but a VM reboot does.
+After a reboot, restart the backend with the intended database path, then
+start a new tunnel, update `VITE_API_BASE_URL` on both Render sites, and
+redeploy. Restarting only the backend does not require a new tunnel URL.
+
+Troubleshooting:
+
+- A blank site with `Invalid URL` means the Render value is not a plain valid
+  URL; correct it and redeploy. Asset 404s under a subpath can indicate an old
+  build or incorrect publish directory.
+- `Failed to fetch` can mean the backend or tunnel is unavailable, the tunnel
+  URL changed, or CORS is not configured for the site. Check local `/health`,
+  tunnel `/health`, and the browser console and network response.
+- `Address already in use` means another process is listening on port 8000.
+  Inspect it with `sudo ss -lntp 'sport = :8000'` and verify its identity before
+  stopping it; do not start a second worker or kill an unrelated process.
+- If health requests hang despite a listening process, inspect its status with
+  `ps -p <PID> -o pid,ppid,stat,etime,args`. A `T` status indicates a suspended
+  process. Resume the verified backend with `kill -CONT <PID>` or use `fg` in
+  the shell that suspended it. Ctrl+Z suspends a foreground process; Ctrl+C
+  stops it.
 
 ### Load testing
 

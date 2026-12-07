@@ -122,6 +122,178 @@ def test_configured_repository_uses_sqlite_even_with_legacy_postgres_setting(tmp
 	assert repository.databasePath == str(path)
 
 
+@pytest.fixture
+def seeded_repository(tmp_path):
+	repository = DatabaseRepository(tmp_path / "seeded.sqlite3")
+	start, created = repository.seedDemoFlights(utc_now() - timedelta(hours=25))
+	assert created
+	return repository, start
+
+
+def test_seed_has_exact_cadence_and_is_idempotent(seeded_repository) -> None:
+	import sqlite3
+	from datetime import datetime
+
+	repository, start = seeded_repository
+	with sqlite3.connect(repository.databasePath) as connection:
+		rows = connection.execute(
+			"SELECT scheduled_arrival, COUNT(*) FROM demo_flights GROUP BY scheduled_arrival ORDER BY scheduled_arrival"
+		).fetchall()
+		unique = connection.execute("SELECT COUNT(DISTINCT flight_id) FROM demo_flights").fetchone()[0]
+	assert len(rows) == 365 * 48
+	assert unique == 35040
+	assert all(count == 2 for _, count in rows)
+	assert all(
+		datetime.fromisoformat(value) == start + timedelta(minutes=30 * index)
+		for index, (value, _) in enumerate(rows)
+	)
+	assert repository.seedDemoFlights(utc_now() + timedelta(days=30)) == (start, False)
+
+
+def test_seeded_schedule_limits_results_and_keeps_old_assignments(seeded_repository) -> None:
+	from gate_assignment_service.models import GateUpdate
+
+	repository, start = seeded_repository
+	first_slot = repository.getDemoFlightIdsInWindow(start, start + timedelta(minutes=30))
+	assert len(first_slot) == 2
+	assert not set(first_slot) & set(repository.getDemoFlightIdsInWindow(
+		start + timedelta(minutes=30), start + timedelta(minutes=60),
+	))
+	old_id = first_slot[0]
+	assert repository.saveAssignment(GateUpdate.createUpdate(old_id, "A1", "1", start, 1))
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		repository=repository, apiOnly=True, seededSchedule=True,
+	)
+	with TestClient(app) as client:
+		schedule = client.get("/api/schedule").json()
+		assigned = next(flight for flight in schedule if flight["flightNumber"] == old_id)
+		assert assigned["gateId"] == "A1"
+		assert len(schedule) <= 106
+		assert len(schedule) >= 100
+
+
+def test_seeded_assignment_and_schedule_updates_survive_restart(seeded_repository) -> None:
+	from datetime import datetime
+
+	repository, _ = seeded_repository
+	gates = [Gate("A1", GateStatus.AVAILABLE, "1")]
+	app = create_app(gates=gates, repository=repository, apiOnly=True, seededSchedule=True)
+	with TestClient(app) as client:
+		now = utc_now()
+		schedule = client.get("/api/schedule").json()
+		flight_id = schedule[0]["flightNumber"]
+		update = {
+			"flightNumber": flight_id, "airline": "Test", "origin": "SLC", "destination": "LAX",
+			"scheduledArrival": (now + timedelta(minutes=15)).isoformat(),
+			"scheduledDeparture": (now + timedelta(hours=2)).isoformat(),
+			"terminal": None, "gateId": None, "updateTimestamp": now.isoformat(),
+		}
+		assert client.post("/api/integrations/schedule-updates", json=update).status_code == 200
+		assert client.post(
+			"/api/gates/A1/assign",
+			json={"flightNumber": flight_id, "landingConditionsConfirmed": True, "crewId": 1},
+		).status_code == 200
+		assert any(
+			item["flightNumber"] == flight_id
+			for item in client.get("/api/notifications?crewId=1").json()
+		)
+		arrival = now + timedelta(hours=3)
+		update["scheduledArrival"] = arrival.isoformat()
+		update["scheduledDeparture"] = (arrival + timedelta(hours=2)).isoformat()
+		update["updateTimestamp"] = (now + timedelta(seconds=1)).isoformat()
+		assert client.post("/api/integrations/schedule-updates", json=update).status_code == 200
+		assert repository.seedDemoFlights(now + timedelta(days=1))[1] is False
+
+	restarted = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		repository=DatabaseRepository(repository.databasePath), apiOnly=True, seededSchedule=True,
+	)
+	with TestClient(restarted) as client:
+		restored = next(item for item in client.get("/api/schedule").json() if item["flightNumber"] == flight_id)
+		assert restored["gateId"] == "A1"
+		assert restored["destination"] == "LAX"
+		assert datetime.fromisoformat(restored["scheduledArrival"]) == arrival
+		assert client.post("/api/integrations/schedule-updates", json=update).status_code == 409
+		assert client.post(f"/api/flights/{flight_id}/departure", json={"gateId": "A1"}).status_code == 200
+
+	restarted = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		repository=DatabaseRepository(repository.databasePath), apiOnly=True, seededSchedule=True,
+	)
+	with TestClient(restarted) as client:
+		restored = next(item for item in client.get("/api/schedule").json() if item["flightNumber"] == flight_id)
+		assert restored["status"] == "Departed"
+
+
+def test_seeded_mode_requires_existing_complete_seed(tmp_path) -> None:
+	repository = DatabaseRepository(tmp_path / "empty.sqlite3")
+	with pytest.raises(ValueError, match="not seeded"):
+		create_app(repository=repository, apiOnly=True, seededSchedule=True)
+
+
+def test_seeded_environment_preserves_legacy_demo_assignment(seeded_repository, monkeypatch) -> None:
+	import runpy
+	from gate_assignment_service.models import GateUpdate
+
+	repository, _ = seeded_repository
+	assert repository.saveAssignment(GateUpdate.createUpdate("WL101", "A1", "1", utc_now(), 1))
+	monkeypatch.setenv("DATABASE_PATH", repository.databasePath)
+	monkeypatch.setenv("API_ONLY", "true")
+	monkeypatch.setenv("GATE_DEMO_MODE", "1")
+	monkeypatch.setenv("GATE_SEEDED_SCHEDULE", "1")
+	app = runpy.run_module("api")["app"]
+	with TestClient(app) as client:
+		schedule = client.get("/api/schedule").json()
+		legacy = next(item for item in schedule if item["flightNumber"] == "WL101")
+		assert legacy["gateId"] == "A1"
+		assert any(item["flightNumber"].startswith("DEMO-") for item in schedule)
+
+
+def test_seed_conflict_preserves_existing_history_and_rolls_back(tmp_path) -> None:
+	import sqlite3
+	from datetime import datetime, timezone
+	from gate_assignment_service.models import GateUpdate
+
+	repository = DatabaseRepository(tmp_path / "existing.sqlite3")
+	start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+	flight_id = "DEMO-202601010000-1"
+	assert repository.saveAssignment(GateUpdate.createUpdate(flight_id, "A1", "1", start, 1))
+	with pytest.raises(ValueError, match="conflict"):
+		repository.seedDemoFlights(start)
+	assert repository.getAssignments() == (("A1", flight_id, "1"),)
+	with sqlite3.connect(repository.databasePath) as connection:
+		assert connection.execute("SELECT COUNT(*) FROM demo_flights").fetchone()[0] == 0
+		assert connection.execute("SELECT COUNT(*) FROM demo_schedule_seed").fetchone()[0] == 0
+
+
+def test_seeded_schedule_update_rolls_back_assignment_on_database_error(seeded_repository) -> None:
+	import sqlite3
+
+	repository, start = seeded_repository
+	flight_id = repository.getDemoFlightIdsInWindow(start, start + timedelta(minutes=30))[0]
+	with sqlite3.connect(repository.databasePath) as connection:
+		connection.execute(
+			"CREATE TRIGGER reject_demo_update BEFORE UPDATE ON demo_flights "
+			"BEGIN SELECT RAISE(ABORT, 'update failed'); END"
+		)
+	app = create_app(
+		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+		repository=repository, apiOnly=True, seededSchedule=True,
+	)
+	now = utc_now()
+	with TestClient(app, raise_server_exceptions=False) as client:
+		response = client.post("/api/integrations/schedule-updates", json={
+			"flightNumber": flight_id, "airline": "Test", "origin": "SLC", "destination": "LAX",
+			"scheduledArrival": (now + timedelta(minutes=15)).isoformat(),
+			"scheduledDeparture": (now + timedelta(hours=2)).isoformat(),
+			"terminal": "1", "gateId": "A1", "updateTimestamp": now.isoformat(),
+		})
+		assert response.status_code == 500
+	assert repository.getAssignments() == ()
+	assert repository.getGateUpdates() == ()
+
+
 def test_api_only_starts_without_frontend_builds_and_uses_external_database(tmp_path, monkeypatch) -> None:
 	import runpy
 	from pathlib import Path

@@ -85,7 +85,7 @@ also view in-app readiness alerts.
    Windows PowerShell:
 
    ```powershell
-   foreach ($name in @("API_ONLY", "DATABASE_PATH", "GATE_API_TOKEN", "GATE_JWT_SECRET", "GATE_JWT_PUBLIC_KEY", "FLIGHT_CONTROL_API_TOKEN", "FLIGHT_DECK_API_TOKEN", "GROUNDS_CREW_API_TOKEN", "SCHEDULE_SYSTEM_API_TOKEN", "GATE_NOTIFICATION_WEBHOOK_URL")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+   foreach ($name in @("API_ONLY", "DATABASE_PATH", "GATE_SEEDED_SCHEDULE", "GATE_API_TOKEN", "GATE_JWT_SECRET", "GATE_JWT_PUBLIC_KEY", "FLIGHT_CONTROL_API_TOKEN", "FLIGHT_DECK_API_TOKEN", "GROUNDS_CREW_API_TOKEN", "SCHEDULE_SYSTEM_API_TOKEN", "GATE_NOTIFICATION_WEBHOOK_URL")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
    $env:GATE_DEMO_MODE = "1"
    $env:GATE_MANAGEMENT_DATABASE = "gate-management.sqlite3"
    python -m uvicorn api:app --host 127.0.0.1 --port 8000
@@ -94,7 +94,7 @@ also view in-app readiness alerts.
    macOS/Linux (bash/zsh):
 
    ```sh
-   unset API_ONLY DATABASE_PATH GATE_API_TOKEN GATE_JWT_SECRET GATE_JWT_PUBLIC_KEY FLIGHT_CONTROL_API_TOKEN FLIGHT_DECK_API_TOKEN GROUNDS_CREW_API_TOKEN SCHEDULE_SYSTEM_API_TOKEN GATE_NOTIFICATION_WEBHOOK_URL
+   unset API_ONLY DATABASE_PATH GATE_SEEDED_SCHEDULE GATE_API_TOKEN GATE_JWT_SECRET GATE_JWT_PUBLIC_KEY FLIGHT_CONTROL_API_TOKEN FLIGHT_DECK_API_TOKEN GROUNDS_CREW_API_TOKEN SCHEDULE_SYSTEM_API_TOKEN GATE_NOTIFICATION_WEBHOOK_URL
    export GATE_DEMO_MODE=1
    export GATE_MANAGEMENT_DATABASE=gate-management.sqlite3
    python -m uvicorn api:app --host 127.0.0.1 --port 8000
@@ -173,9 +173,10 @@ is scheduled 30 minutes ahead when the API starts; if it is past arrival,
 restart the API before attempting an assignment.
 
 SQLite retains reported gate maintenance, gate assignments, departures, notification updates, page
-receipts, acknowledgements, readiness records, and alerts across API restarts. Demo flight details are
-recreated on startup; external schedule time and airline changes are not
-persisted. A fresh clone starts with no database. To repeat the walkthrough
+receipts, acknowledgements, readiness records, and alerts across API restarts. The default three demo
+flights are recreated on startup; changes to their schedules are not persisted.
+The optional seeded schedule described below stores its flight details in SQLite.
+A fresh clone starts with no database. To repeat the walkthrough
 with an empty history, stop the API and start it with a new database path; keep
 the previous database if its history is needed. See the split deployment reset
 instructions below. Databases created by older versions retain their history,
@@ -203,6 +204,7 @@ the unfiltered API but do not appear in a crew-specific list.
 - `tests/`: Python and Playwright tests; `requirements-dev.txt` contains the
   Python dependencies; each frontend has its own npm manifest.
 - `sqlite_backup.py`: optional SQLite backup and recovery copy utility.
+- `seed_flights.py`: optional one-year demo flight seeding command.
 - `load_test.py`: optional API load-testing tool.
 
 This is not a production airport system. The demo has no live external schedule
@@ -527,16 +529,18 @@ session after stopping Uvicorn with Ctrl+C:
 ```sh
 DATABASE_PATH="$(mktemp "$HOME/gate-management-data/demo-XXXXXXXX.sqlite3")" &&
 export DATABASE_PATH &&
-echo "$DATABASE_PATH" &&
-python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+echo "$DATABASE_PATH"
 ```
 
-The other environment variables from step 2 must still be set. Record the new
-path and use it on later backend restarts. This creates a fresh database and
-preserves the previous file; it does not delete or back up that file. For a
-consistent backup and restore test, use `sqlite_backup.py` as described above.
-SQLite WAL is not enabled automatically; verify the deployed SQLite library
-has the WAL-reset fix before considering it.
+Record the new path and use it on later backend restarts. If using the seeded
+schedule, run `python seed_flights.py --database "$DATABASE_PATH"` before
+restarting. The other environment variables from step 2 must still be set.
+Then run `python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1`.
+This creates a fresh database and preserves the previous file; it does not
+delete or back up that file. For a consistent backup and restore test, use
+`sqlite_backup.py` as described above. SQLite WAL is not enabled
+automatically; verify the deployed SQLite library has the WAL-reset fix
+before considering it.
 
 To detach from tmux without stopping a running process, press Ctrl+B, then D.
 Use `tmux ls` and `tmux attach -t <session-name>` to reconnect. An SSH
@@ -561,6 +565,56 @@ Troubleshooting:
   process. Resume the verified backend with `kill -CONT <PID>` or use `fg` in
   the shell that suspended it. Ctrl+Z suspends a foreground process; Ctrl+C
   stops it.
+
+### Optional: one-year seeded schedule
+
+The default demo still uses three startup-generated flights. To opt in to a
+larger SQLite-backed schedule, seed the intended database once and set
+`GATE_SEEDED_SCHEDULE=1` before starting the API:
+
+1. Stop the backend gracefully and leave the tunnel running. In the backend
+   shell, check `echo "$DATABASE_PATH"` and confirm it is the database you
+   intend to use. Activate the Python environment and `cd ~/GateManagement`.
+2. Back up the database, then seed it. Replace the path only if necessary;
+   never point these commands at an unrelated database:
+
+   ```sh
+   test -f "$DATABASE_PATH" &&
+   python sqlite_backup.py "$DATABASE_PATH" "$DATABASE_PATH.before-seed-$(date +%Y%m%d-%H%M%S).sqlite3" &&
+   python seed_flights.py --database "$DATABASE_PATH"
+   ```
+
+   The backup is a consistent SQLite copy and does not overwrite existing
+   files. If any command fails, resolve the error before continuing. The seed
+   command can also create a new database if its parent directory exists;
+   the example above deliberately requires the current database to exist.
+3. In the same backend shell, retain the API, demo, CORS, and database
+   variables from the split deployment instructions, then run:
+
+   ```sh
+   export GATE_SEEDED_SCHEDULE=1
+   python -m uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+   ```
+
+   Keep this variable and the same database path for subsequent restarts.
+   The API fails explicitly if seeded mode is enabled without a complete seed.
+   Verify `/health`, both Render pages, and an assignment/crew workflow. No
+   frontend rebuild is needed if the tunnel URL hasn't changed.
+
+The seed creates exactly 35,040 unique flights: two per half-hour for 365 days,
+starting at the next UTC half-hour (or the current half-hour if exactly
+aligned). The dates are fixed rather than rolling; browsers display them in
+their local time zone. Re-running the seed leaves existing records and
+assignments unchanged. To create a fresh year, use a **new** database as
+described in the reset instructions; doing so starts with empty history.
+
+In seeded mode the API returns flights with arrivals from two hours before
+now through the next 24 hours, plus active assigned flights outside that
+window. The three legacy demo flights are also included when `GATE_DEMO_MODE=1`,
+so their old assignments remain accessible. The seeded records and changes
+to their schedules persist across restarts; legacy demo flight details remain
+startup-generated. Each seeded flight can be assigned only from 30 minutes
+before its arrival through arrival.
 
 ### Load testing
 
@@ -652,6 +706,11 @@ In another terminal run:
 $env:GATE_RUN_SPLIT_TESTS = "1"
 npm run test:e2e -- split.spec.ts --workers=1
 ```
+
+For the seeded workflow too, stop the isolated backend, seed its test database
+with `python seed_flights.py --database "$env:DATABASE_PATH"`, set
+`$env:GATE_SEEDED_SCHEDULE = "1"`, and restart it before running the same
+browser command. Use a fresh isolated database for each run.
 
 Stop the three servers afterward. Rebuild both frontends with
 `VITE_API_BASE_URL` unset before using the regular local demo.

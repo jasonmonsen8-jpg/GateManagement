@@ -109,9 +109,19 @@ def create_app(
 	jwtAudience: str | None = None,
 	apiOnly: bool = False,
 	corsOrigins: list[str] | None = None,
+	seededSchedule: bool = False,
 ) -> FastAPI:
 	if corsOrigins and "*" in corsOrigins:
 		raise ValueError("CORS origins must be explicit, not a wildcard")
+	seededFlightIds: set[str] | None = None
+	if seededSchedule:
+		if repository is None:
+			raise ValueError("A seeded schedule requires a database")
+		seededFlights = repository.getDemoFlights()
+		seededFlightIds = {flight.flightNumber for flight in seededFlights}
+		if any(flight.flightNumber in seededFlightIds for flight in flights or []):
+			raise ValueError("Seeded flight IDs conflict with existing demo flights")
+		flights = [*(flights or []), *seededFlights]
 
 	@asynccontextmanager
 	async def lifespan(_app: FastAPI):
@@ -168,6 +178,7 @@ def create_app(
 		gates=gates or [],
 		flights=flights or [],
 		repository=repository,
+		seededFlightIds=seededFlightIds,
 		notifyGroundsCrew=NotificationDeliveryAdapter(
 			os.getenv("GATE_NOTIFICATION_WEBHOOK_URL")
 		).deliver,
@@ -742,6 +753,7 @@ app = create_app(
 	else [],
 	repository=create_configured_repository(),
 	apiOnly=api_only_from_environment(),
+	seededSchedule=os.getenv("GATE_SEEDED_SCHEDULE") == "1",
 	corsOrigins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()],
 	apiToken=os.getenv("GATE_API_TOKEN"),
 	jwtSecret=os.getenv("GATE_JWT_SECRET"),

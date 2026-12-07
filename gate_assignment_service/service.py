@@ -23,6 +23,7 @@ class GateRegulator:
 		| None = None,
 		notifyGroundsCrew: Callable[[GateUpdate], bool] | None = None,
 		repository: DatabaseRepository | None = None,
+		seededFlightIds: set[str] | None = None,
 	) -> None:
 		self.gates = {gate.gateNumber: gate for gate in gates}
 		self._initialMaintenanceGateIds = {
@@ -34,6 +35,8 @@ class GateRegulator:
 		self.selectAlternateGate = selectAlternateGate
 		self.notifyGroundsCrew = notifyGroundsCrew or (lambda _update: True)
 		self.repository = repository
+		self.seededFlightIds = seededFlightIds
+		self.legacyFlightIds = set(self.flights) - seededFlightIds if seededFlightIds is not None else set()
 		self._lock = RLock()
 		self._persistedGateIds: set[str] = set()
 		self._persistedFlightIds: set[str] = set()
@@ -42,6 +45,8 @@ class GateRegulator:
 			lastUpdated=datetime.now(timezone.utc),
 			_flight_provider=lambda: tuple(self.flights.values()),
 		)
+		if self.seededFlightIds is not None and self.repository is not None:
+			self.schedule._lastExternalUpdateTimestamp = self.repository.getDemoLastExternalUpdate()
 		for gate in self.gates.values():
 			gate._regulator = self
 		self.syncAssignments()
@@ -235,12 +240,25 @@ class GateRegulator:
 				gate.gateStatus = GateStatus.AVAILABLE
 			self._persistedGateIds.discard(gateId)
 			self._persistedFlightIds.discard(flightId)
-			self.schedule.refreshSchedule()
+			if self.seededFlightIds is None:
+				self.schedule.refreshSchedule()
 			return True
 
 	def getPublicSchedule(self) -> tuple[FlightSchedule, ...]:
 		self.syncAssignments()
 		return self.schedule.getSchedule()
+
+	def getWindowedSchedule(self, start: datetime, end: datetime) -> tuple[FlightSchedule, ...]:
+		if self.repository is None or self.seededFlightIds is None:
+			raise ValueError("A seeded schedule requires a database")
+		with self._lock:
+			self.syncAssignments()
+			flightIds = set(self.repository.getDemoFlightIdsInWindow(start, end))
+			flightIds.update(self.legacyFlightIds)
+			return tuple(sorted(
+				(self.flights[flightId].getSchedule() for flightId in flightIds),
+				key=lambda flight: (flight.scheduledArrival, flight.flightNumber),
+			))
 
 	@staticmethod
 	def getGateActivityRetentionDeadline(record: GateUpdate) -> datetime:
@@ -292,6 +310,11 @@ class GateRegulator:
 			return False
 		if not update.destination.strip():
 			return False
+		if self.seededFlightIds is not None and any(
+			value.utcoffset() is None
+			for value in (update.scheduledArrival, update.scheduledDeparture, update.updateTimestamp)
+		):
+			return False
 		if update.scheduledDeparture <= update.scheduledArrival:
 			return False
 		if update.terminal is not None:
@@ -308,6 +331,7 @@ class GateRegulator:
 			if (update.gateId is not None and flight.assignedGateId != update.gateId
 					and self.gates[update.gateId].gateStatus is GateStatus.MAINTENANCE):
 				return False
+			record: GateUpdate | None = None
 			if self.repository is not None and update.gateId is not None:
 				gate = self.gates[update.gateId]
 				terminal = update.terminal or gate.gateTerminal
@@ -320,9 +344,6 @@ class GateRegulator:
 					record.previousGateId = flight.assignedGateId or ""
 					record.updateType = UpdateType.STATUS_CHANGE
 					record.status = UpdateStatus.SUCCEEDED
-					if not self.repository.saveAssignment(record):
-						return False
-					self.syncAssignments()
 			elif (
 				self.repository is not None
 				and update.terminal is not None
@@ -331,6 +352,16 @@ class GateRegulator:
 			):
 				return False
 
+			if self.repository is not None:
+				if self.seededFlightIds is not None:
+					if not self.repository.saveDemoScheduleUpdate(
+						update, record, update.flightNumber in self.seededFlightIds,
+					):
+						return False
+				elif record is not None and not self.repository.saveAssignment(record):
+					return False
+				if record is not None:
+					self.syncAssignments()
 			flight.airline = update.airline
 			flight.origin = update.origin
 			flight.destination = update.destination
@@ -341,7 +372,8 @@ class GateRegulator:
 			if update.terminal is not None:
 				flight.assignedTerminal = update.terminal
 			self.schedule._lastExternalUpdateTimestamp = update.updateTimestamp
-			self.schedule.refreshSchedule()
+			if self.seededFlightIds is None:
+				self.schedule.refreshSchedule()
 		return True
 
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from common.models import UpdateStatus, UpdateType
+from common.models import ExternalScheduleUpdate, UpdateStatus, UpdateType
+from flight_operations_service.models import Flight
 from gate_assignment_service.models import GateUpdate
 
 class DatabaseRepository:
@@ -36,6 +37,31 @@ class DatabaseRepository:
 					gate_id TEXT PRIMARY KEY,
 					flight_id TEXT UNIQUE NOT NULL,
 					terminal TEXT NOT NULL
+				)
+				"""
+			)
+			connection.execute(
+				"""
+				CREATE TABLE IF NOT EXISTS demo_flights (
+					flight_id TEXT PRIMARY KEY,
+					airline TEXT NOT NULL,
+					origin TEXT NOT NULL,
+					destination TEXT NOT NULL,
+					scheduled_arrival TEXT NOT NULL,
+					scheduled_departure TEXT NOT NULL,
+					terminal TEXT
+				)
+				"""
+			)
+			connection.execute(
+				"CREATE INDEX IF NOT EXISTS demo_flights_arrival_idx ON demo_flights(scheduled_arrival)"
+			)
+			connection.execute(
+				"""
+				CREATE TABLE IF NOT EXISTS demo_schedule_seed (
+					id INTEGER PRIMARY KEY CHECK(id = 1),
+					start_time TEXT NOT NULL,
+					last_external_update TEXT
 				)
 				"""
 			)
@@ -115,6 +141,128 @@ class DatabaseRepository:
 			if "notification_id" not in readinessColumns:
 				connection.execute("ALTER TABLE grounds_crew_readiness ADD COLUMN notification_id TEXT")
 
+	def seedDemoFlights(self, now: datetime) -> tuple[datetime, bool]:
+		if now.utcoffset() is None:
+			raise ValueError("Seed time must include a timezone")
+		now = now.astimezone(timezone.utc)
+		start = now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0)
+		if start < now:
+			start += timedelta(minutes=30)
+		with self._connect() as connection:
+			connection.execute("BEGIN IMMEDIATE")
+			seed = connection.execute(
+				"SELECT start_time FROM demo_schedule_seed WHERE id = 1"
+			).fetchone()
+			count = connection.execute("SELECT COUNT(*) FROM demo_flights").fetchone()[0]
+			if seed is not None:
+				if count != 35040:
+					raise ValueError("Existing demo flight seed is incomplete")
+				return datetime.fromisoformat(seed[0]), False
+			if count:
+				raise ValueError("Demo flights exist without seed metadata")
+
+			def records():
+				for slot in range(365 * 48):
+					arrival = start + timedelta(minutes=30 * slot)
+					for number, destination in ((1, "DEN"), (2, "PHX")):
+						yield (
+							f"DEMO-{arrival:%Y%m%d%H%M}-{number}",
+							"Westlake", "SLC", destination,
+							arrival.isoformat(timespec="microseconds"),
+							(arrival + timedelta(hours=2)).isoformat(timespec="microseconds"),
+						)
+			connection.executemany(
+				"""
+				INSERT INTO demo_flights
+					(flight_id, airline, origin, destination, scheduled_arrival, scheduled_departure)
+				VALUES (?, ?, ?, ?, ?, ?)
+				""",
+				records(),
+			)
+			for table in ("gate_assignments", "flight_departures", "gate_updates"):
+				conflict = connection.execute(
+					f"SELECT 1 FROM {table} AS existing JOIN demo_flights AS flights "
+					"ON existing.flight_id = flights.flight_id LIMIT 1"
+				).fetchone()
+				if conflict:
+					raise ValueError("Seed flight IDs conflict with existing flight history")
+			connection.execute(
+				"INSERT INTO demo_schedule_seed (id, start_time) VALUES (1, ?)",
+				(start.isoformat(timespec="microseconds"),),
+			)
+		return start, True
+
+	def getDemoFlights(self) -> list[Flight]:
+		with self._connect() as connection:
+			seed = connection.execute(
+				"SELECT 1 FROM demo_schedule_seed WHERE id = 1"
+			).fetchone()
+			if seed is None:
+				raise ValueError("Demo schedule is not seeded; run seed_flights.py first")
+			rows = connection.execute(
+				"SELECT flight_id, airline, origin, destination, scheduled_arrival, "
+				"scheduled_departure, terminal FROM demo_flights"
+			).fetchall()
+		if len(rows) != 35040:
+			raise ValueError("Existing demo flight seed is incomplete")
+		return [
+			Flight(
+				flightNumber=row[0], airline=row[1], origin=row[2], destination=row[3],
+				scheduledArrival=datetime.fromisoformat(row[4]),
+				scheduledDeparture=datetime.fromisoformat(row[5]), assignedTerminal=row[6],
+			)
+			for row in rows
+		]
+
+	def getDemoFlightIdsInWindow(self, start: datetime, end: datetime) -> tuple[str, ...]:
+		with self._connect() as connection:
+			rows = connection.execute(
+				"""
+				SELECT flight_id FROM demo_flights
+				WHERE scheduled_arrival >= ? AND scheduled_arrival < ?
+				UNION
+				SELECT f.flight_id FROM demo_flights AS f
+				JOIN gate_assignments AS a ON a.flight_id = f.flight_id
+				""",
+				(start.astimezone(timezone.utc).isoformat(timespec="microseconds"),
+				 end.astimezone(timezone.utc).isoformat(timespec="microseconds")),
+			).fetchall()
+		return tuple(row[0] for row in rows)
+
+	def getDemoLastExternalUpdate(self) -> datetime | None:
+		with self._connect() as connection:
+			row = connection.execute(
+				"SELECT last_external_update FROM demo_schedule_seed WHERE id = 1"
+			).fetchone()
+		return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+	def saveDemoScheduleUpdate(
+		self, update: ExternalScheduleUpdate, assignment: GateUpdate | None, seededFlight: bool,
+	) -> bool:
+		with self._connect() as connection:
+			connection.execute("BEGIN IMMEDIATE")
+			if assignment is not None and not self._saveAssignment(connection, assignment):
+				return False
+			if seededFlight:
+				cursor = connection.execute(
+					"""
+					UPDATE demo_flights SET airline = ?, origin = ?, destination = ?,
+						scheduled_arrival = ?, scheduled_departure = ?, terminal = COALESCE(?, terminal)
+					WHERE flight_id = ?
+					""",
+					(update.airline, update.origin, update.destination,
+					 update.scheduledArrival.astimezone(timezone.utc).isoformat(timespec="microseconds"),
+					 update.scheduledDeparture.astimezone(timezone.utc).isoformat(timespec="microseconds"),
+					 update.terminal, update.flightNumber),
+				)
+				if cursor.rowcount != 1:
+					raise ValueError("Demo flight was not found in the database")
+			connection.execute(
+				"UPDATE demo_schedule_seed SET last_external_update = ? WHERE id = 1",
+				(update.updateTimestamp.astimezone(timezone.utc).isoformat(timespec="microseconds"),),
+			)
+		return True
+
 	def saveGateUpdate(self, update: GateUpdate) -> bool:
 		try:
 			with self._connect() as connection:
@@ -167,45 +315,48 @@ class DatabaseRepository:
 	def saveAssignment(self, update: GateUpdate) -> bool:
 		with self._connect() as connection:
 			connection.execute("BEGIN IMMEDIATE")
-			if connection.execute(
-				"SELECT 1 FROM gate_maintenance WHERE gate_id = ?", (update.gateId,)
-			).fetchone():
-				return False
-			if connection.execute(
-				"SELECT 1 FROM flight_departures WHERE flight_id = ?", (update.flightId,)
-			).fetchone():
-				return False
-			occupied = connection.execute(
-				"SELECT flight_id FROM gate_assignments WHERE gate_id = ?",
-				(update.gateId,),
-			).fetchone()
-			if occupied is not None and occupied[0] != update.flightId:
-				connection.rollback()
-				return False
-			connection.execute(
-				"DELETE FROM gate_assignments WHERE flight_id = ?",
-				(update.flightId,),
-			)
-			connection.execute(
-				"INSERT INTO gate_assignments (gate_id, flight_id, terminal) VALUES (?, ?, ?)",
-				(update.gateId, update.flightId, update.terminal),
-			)
-			connection.execute(
-				"""
-				INSERT INTO gate_updates (
-					update_id, previous_gate_id, timestamp, update_type,
-					status, flight_id, gate_id, terminal, eta, delivered_at, crew_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				""",
-				(
-					update.updateId, update.previousGateId, update.timestamp.isoformat(),
-					update.updateType.value, update.status.value, update.flightId,
-					update.gateId, update.terminal,
-					update.eta.isoformat() if update.eta is not None else None,
-					update.deliveredAt.isoformat() if update.deliveredAt is not None else None,
-					update.crewId,
-				),
-			)
+			return self._saveAssignment(connection, update)
+
+	@staticmethod
+	def _saveAssignment(connection: sqlite3.Connection, update: GateUpdate) -> bool:
+		if connection.execute(
+			"SELECT 1 FROM gate_maintenance WHERE gate_id = ?", (update.gateId,)
+		).fetchone():
+			return False
+		if connection.execute(
+			"SELECT 1 FROM flight_departures WHERE flight_id = ?", (update.flightId,)
+		).fetchone():
+			return False
+		occupied = connection.execute(
+			"SELECT flight_id FROM gate_assignments WHERE gate_id = ?",
+			(update.gateId,),
+		).fetchone()
+		if occupied is not None and occupied[0] != update.flightId:
+			return False
+		connection.execute(
+			"DELETE FROM gate_assignments WHERE flight_id = ?",
+			(update.flightId,),
+		)
+		connection.execute(
+			"INSERT INTO gate_assignments (gate_id, flight_id, terminal) VALUES (?, ?, ?)",
+			(update.gateId, update.flightId, update.terminal),
+		)
+		connection.execute(
+			"""
+			INSERT INTO gate_updates (
+				update_id, previous_gate_id, timestamp, update_type,
+				status, flight_id, gate_id, terminal, eta, delivered_at, crew_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			""",
+			(
+				update.updateId, update.previousGateId, update.timestamp.isoformat(),
+				update.updateType.value, update.status.value, update.flightId,
+				update.gateId, update.terminal,
+				update.eta.isoformat() if update.eta is not None else None,
+				update.deliveredAt.isoformat() if update.deliveredAt is not None else None,
+				update.crewId,
+			),
+		)
 		return True
 
 	def getAssignments(self) -> tuple[tuple[str, str, str], ...]:

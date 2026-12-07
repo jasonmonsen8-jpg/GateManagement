@@ -111,6 +111,8 @@ def create_app(
 	corsOrigins: list[str] | None = None,
 	seededSchedule: bool = False,
 ) -> FastAPI:
+	import sys
+	print(f"DEBUG create_app: gates count={len(gates) if gates else 0}", file=sys.stderr, flush=True)
 	if corsOrigins and "*" in corsOrigins:
 		raise ValueError("CORS origins must be explicit, not a wildcard")
 	seededFlightIds: set[str] | None = None
@@ -714,15 +716,14 @@ def create_app(
 	return app
 
 
+import sys
 app = create_app(
 	gates=[
 		Gate("A1", GateStatus.AVAILABLE, "1"),
 		Gate("B2", GateStatus.AVAILABLE, "2"),
 		Gate("C3", GateStatus.AVAILABLE, "3"),
-		Gate("D4", GateStatus.MAINTENANCE, "4"),
-	]
-	if os.getenv("GATE_DEMO_MODE") == "1"
-	else [],
+		Gate("D4", GateStatus.AVAILABLE, "4"),
+	],  # Hardcoded for demo
 	flights=[
 		Flight(
 			flightNumber="WL101",

@@ -120,10 +120,12 @@ Vite proxies `/api` to port 8000. The dev servers normally use ports 5173,
 ## Core Use Case Walkthrough
 
 With the API running, the demo seeds flights `WL101` (SLC to DEN),
-`WL202` (SLC to PHX), and `WL303` (SLC to LAS), available gates `A1`, `B2`,
-and `C3`, and maintenance gate `D4` at API startup. Use either additional
-flight to repeat the assignment and maintenance exception with a different
-flight; each flight can be assigned only until it has departed.
+`WL202` (SLC to PHX), and `WL303` (SLC to LAS), with gates `A1`, `B2`,
+`C3`, and `D4` at API startup. When seeded with a year-long schedule,
+`B2` and `C3` have pre-assigned flights (WL202 and WL101 respectively),
+leaving `A1` and `D4` available for new assignments. Use either additional
+flight to repeat the assignment workflow with a different gate;
+each flight can be assigned only until it has departed.
 
 1. Open [Flight Control](http://127.0.0.1:8000/flight-control/). Under **Prepare
    the assignment**, select gate `A1 — Terminal 1`, enter `1` for **Grounds

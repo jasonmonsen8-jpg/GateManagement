@@ -1,4 +1,5 @@
 import './style.css'
+import { createApiClient } from '../../shared/api'
 
 interface FlightSchedule {
   flightNumber: string
@@ -121,6 +122,11 @@ const departureResult = document.querySelector<HTMLParagraphElement>('#departure
 const updatedAt = document.querySelector<HTMLParagraphElement>('#updated-at')!
 const alertsError = document.querySelector<HTMLParagraphElement>('#alerts-error')!
 const alertsList = document.querySelector<HTMLUListElement>('#alerts-list')!
+const apiFetch = createApiClient(app, () => {
+  void loadFlights()
+  void loadGates()
+  void loadAlerts()
+})
 
 let flights: FlightSchedule[] = []
 let flightOptionsSnapshot = ''
@@ -155,7 +161,7 @@ async function loadGates(): Promise<void> {
     : '/api/gates/available'
 
   try {
-    const response = await fetch(path)
+    const response = await apiFetch(path)
     if (!response.ok) {
       throw new Error(`Available gate request failed (${response.status})`)
     }
@@ -187,7 +193,7 @@ async function loadFlights(): Promise<void> {
   flightsLoading = true
   flightError.hidden = true
   try {
-    const response = await fetch('/api/schedule')
+    const response = await apiFetch('/api/schedule')
     if (!response.ok) {
       throw new Error(`Schedule request failed (${response.status})`)
     }
@@ -236,7 +242,7 @@ async function loadAlerts(): Promise<void> {
   if (alertsLoading) return
   alertsLoading = true
   try {
-    const response = await fetch('/api/alerts?recipient=flight_control')
+    const response = await apiFetch('/api/alerts?recipient=flight_control')
     if (!response.ok) throw new Error(`Alert request failed (${response.status})`)
     const alerts = await response.json() as { message: string, createdAt: string, kind?: string }[]
     
@@ -292,7 +298,7 @@ async function assignGate(): Promise<void> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     }
-    const response = await fetch(`/api/gates/${encodeURIComponent(gateId)}/assign`, {
+    const response = await apiFetch(`/api/gates/${encodeURIComponent(gateId)}/assign`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ flightNumber, landingConditionsConfirmed: true, crewId }),
@@ -322,7 +328,7 @@ async function reportDeparture(): Promise<void> {
   departureSending = true
   updateAssignButton()
   try {
-    const response = await fetch(`/api/flights/${encodeURIComponent(flight.flightNumber)}/departure`, {
+    const response = await apiFetch(`/api/flights/${encodeURIComponent(flight.flightNumber)}/departure`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ gateId: flight.gateId }),

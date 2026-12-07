@@ -122,6 +122,101 @@ def test_configured_repository_uses_sqlite_even_with_legacy_postgres_setting(tmp
 	assert repository.databasePath == str(path)
 
 
+def test_api_only_starts_without_frontend_builds_and_uses_external_database(tmp_path, monkeypatch) -> None:
+	import runpy
+	from pathlib import Path
+
+	api_file = Path(__file__).resolve().parents[1] / "api.py"
+	database = tmp_path / "outside-checkout.sqlite3"
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setenv("API_ONLY", "true")
+	monkeypatch.setenv("DATABASE_PATH", str(database))
+	monkeypatch.setenv("DEMO_AUTH_USERNAME", "demo-user")
+	monkeypatch.setenv("DEMO_AUTH_PASSWORD", "test-password-long-enough")
+	monkeypatch.setenv("DEMO_AUTH_SECRET", "test-signing-secret-long-enough-for-hs256")
+	app = runpy.run_path(str(api_file))["app"]
+	with TestClient(app) as client:
+		assert client.get("/health").json()["database"] == "sqlite"
+		assert client.get("/api/schedule").status_code == 401
+		assert client.get("/flight-control/").status_code == 404
+	assert database.exists()
+	assert DatabaseRepository(database).getAssignments() == ()
+
+
+def test_api_only_requires_complete_strong_demo_credentials() -> None:
+	with pytest.raises(ValueError, match="required"):
+		create_app(apiOnly=True)
+	with pytest.raises(ValueError, match="at least"):
+		create_app(apiOnly=True, demoUsername="demo", demoPassword="short", demoSecret="short")
+
+
+def test_demo_login_protects_reads_and_writes_and_logout_revokes_token() -> None:
+	import jwt
+	from datetime import datetime, timezone
+
+	app = create_app(
+		apiOnly=True, demoUsername="demo-user",
+		demoPassword="test-password-long-enough",
+		demoSecret="test-signing-secret-long-enough-for-hs256",
+	)
+	with TestClient(app) as client:
+		assert client.get("/health").status_code == 200
+		for path in ("/api/schedule", "/api/notifications", "/api/auth/config"):
+			assert client.get(path).status_code == 401
+		assert client.post("/api/grounds-crew/7/readiness", json={"checklist": "Ready"}).status_code == 401
+		assert client.post("/api/flight-deck/WL101/ready").status_code == 401
+		assert client.get("/api/schedule", headers={"Authorization": "Bearer invalid"}).status_code == 401
+		expired = jwt.encode({
+			"sub": "demo-user", "kind": "gate-demo", "iat": datetime.now(timezone.utc) - timedelta(hours=2),
+			"exp": datetime.now(timezone.utc) - timedelta(hours=1), "jti": "expired",
+		}, "test-signing-secret-long-enough-for-hs256", algorithm="HS256")
+		assert client.get("/api/schedule", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
+		assert client.post("/api/auth/login", json={"username": "demo-user", "password": "wrong"}).status_code == 401
+		login = client.post("/api/auth/login", json={"username": "demo-user", "password": "test-password-long-enough"})
+		assert login.status_code == 200
+		assert login.headers["cache-control"] == "no-store"
+		headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+		assert client.get("/api/schedule", headers=headers).status_code == 200
+		assert client.post("/api/grounds-crew/7/readiness", headers=headers, json={"checklist": "Ready"}).status_code == 200
+		assert client.post("/api/auth/logout", headers=headers).status_code == 200
+		assert client.get("/api/schedule", headers=headers).status_code == 401
+
+
+def test_demo_login_limits_failed_attempts() -> None:
+	app = create_app(apiOnly=True, demoUsername="demo", demoPassword="test-password-long-enough", demoSecret="test-signing-secret-long-enough-for-hs256")
+	with TestClient(app) as client:
+		for _ in range(5):
+			assert client.post("/api/auth/login", json={"username": "demo", "password": "wrong"}).status_code == 401
+		assert client.post("/api/auth/login", json={"username": "demo", "password": "test-password-long-enough"}).status_code == 429
+
+
+@pytest.mark.parametrize("origin", [
+	"https://groundscrew.onrender.com",
+	"https://gatemanagement-4glx.onrender.com",
+	"http://localhost:5174",
+])
+def test_demo_cors_preflight_and_unauthorized_responses(origin) -> None:
+	app = create_app(
+		apiOnly=True, demoUsername="demo", demoPassword="test-password-long-enough",
+		demoSecret="test-signing-secret-long-enough-for-hs256", corsOrigins=[origin],
+	)
+	with TestClient(app) as client:
+		preflight = client.options("/api/notifications", headers={
+			"Origin": origin, "Access-Control-Request-Method": "POST",
+			"Access-Control-Request-Headers": "authorization,content-type",
+		})
+		assert preflight.status_code == 200
+		assert preflight.headers["access-control-allow-origin"] == origin
+		assert "POST" in preflight.headers["access-control-allow-methods"]
+		assert "authorization" in preflight.headers["access-control-allow-headers"].lower()
+		assert client.get("/api/notifications", headers={"Origin": origin}).headers["access-control-allow-origin"] == origin
+		denied = client.options("/api/notifications", headers={
+			"Origin": "https://unapproved.example", "Access-Control-Request-Method": "POST",
+		})
+		assert denied.status_code == 400
+		assert "access-control-allow-origin" not in denied.headers
+
+
 def test_valid_flight_control_jwt_can_assign_gate() -> None:
 	import jwt
 

@@ -305,10 +305,10 @@ gate returns HTTP 409; a maintenance conflict also records a Flight Deck in-app
 alert. Delivery is not a production-grade queue. With no
 webhook, delivery is accepted locally.
 
-The API supports optional bearer-token/JWT configuration through environment
-variables in `api.py`. With no tokens or JWT keys configured, mutation endpoints
-do not require authentication. The current browser UIs do not send bearer
-credentials; do not expose this demo on an untrusted network.
+The local demo does not require authentication by default. Its legacy optional
+role-token/JWT settings protect selected mutations only. Do not expose that
+configuration on an untrusted network. For the authenticated split deployment,
+see below.
 
 - Read: `GET /health`, `/api/schedule`, `/api/gates/available`,
   `/api/notifications`, `/api/notifications/acknowledgements`,
@@ -329,6 +329,70 @@ from Quick Start are also served by FastAPI at
 `http://127.0.0.1:8000/passenger/`, `/flight-control/`, and `/grounds-crew/`;
 they do not require the Vite servers. Flight Deck is always served at
 `http://127.0.0.1:8000/flight-deck/`.
+
+### Split deployment: Render and Oracle
+
+The split deployment is a course demo, not a production airport system.
+Create two Render Static Sites from this repository:
+
+| Site | Root directory | Build command | Publish directory |
+| --- | --- | --- | --- |
+| Flight Control | `flight_control_ui/flight-control` | `npm install && npm run build` | `dist` |
+| Grounds Crew | `flight_control_ui/grounds-crew` | `npm install && npm run build` | `dist` |
+
+Set `VITE_API_BASE_URL=https://159.54.158.17` on **each** Render site, then
+redeploy. This value is public, not a secret. The address must serve a valid,
+browser-trusted HTTPS certificate for that IP; a self-signed certificate will
+not work. The setting is embedded at build time. An unset value keeps the
+existing same-origin local behavior. The builds use relative asset URLs so
+they work both at a Render site root and under FastAPI's local subpaths.
+Both sites use `flight_control_ui/shared/`; include that directory in each
+site's Render build filters so changes to it trigger both builds.
+
+On the Oracle VM, configure these environment variables for the backend
+service (not on Render):
+
+| Variable | Value |
+| --- | --- |
+| `API_ONLY` | `true` (required; disables static mounts and API documentation) |
+| `DATABASE_PATH` | `/var/lib/gate-management/gate-management.sqlite3` |
+| `CORS_ORIGINS` | `https://groundscrew.onrender.com,https://gatemanagement-4glx.onrender.com,http://localhost:5173,http://localhost:5174,http://localhost:5175,http://127.0.0.1:5173,http://127.0.0.1:5174,http://127.0.0.1:5175` |
+| `DEMO_AUTH_USERNAME` | Your demo login username |
+| `DEMO_AUTH_PASSWORD` | A unique random password of at least 16 characters |
+| `DEMO_AUTH_SECRET` | A separate random signing secret of at least 32 bytes |
+| `GATE_DEMO_MODE` | `1`, if you want the sample flights and gates |
+
+Keep the password and signing secret on the VM in a restricted secret store or
+root-readable service environment file; never commit them or put them in
+`VITE_` variables. For example, generate independent values using
+`python -c "import secrets; print(secrets.token_urlsafe(32))"` on the VM.
+`DATABASE_PATH` takes precedence over the existing `GATE_MANAGEMENT_DATABASE`
+setting. Create the database directory outside the checkout and give the
+service account permission to write there.
+
+Start `uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1` behind an
+HTTPS reverse proxy. Keep port 8000 closed externally in both the Oracle VCN
+and VM firewall. The proxy must terminate TLS with a trusted, automatically
+renewed IP certificate and forward the authorization header. Do not expose
+the API until TLS, authentication and firewall rules have been verified.
+
+API-only startup fails if the demo credentials are missing or too short.
+In this mode every `/api/...` route requires the demo bearer token except
+`POST /api/auth/login`; `/health` is public. CORS preflights are handled
+before authentication. Each frontend has its own sign-in screen and keeps
+the one-hour token in that tab's session storage. Expired sessions require
+sign-in again. Sign-out revokes tokens only in the current process; restarting
+the server clears revocations, so rotate `DEMO_AUTH_SECRET` if a token must be
+invalidated across restarts. Login throttling is process-local and can be
+exhausted by other users; use network-level abuse controls as well.
+
+This is one shared demo account with access to all API operations, not
+per-user or per-role authorization. Browser storage is vulnerable to
+cross-site scripting. Protect the VM and account credentials, and use only
+demo data. The Passenger and Flight Deck pages are not included in this
+API-only split deployment. SQLite WAL is not enabled automatically; verify
+the deployed SQLite library has the WAL-reset fix before considering it.
+Keep backups separately and test restores with `sqlite_backup.py`.
 
 ### Load testing
 
@@ -383,6 +447,50 @@ npm run test:e2e -- --workers=1
 
 Stop the test API with Ctrl+C. The browser suite uses the FastAPI-served builds,
 not the Vite dev servers.
+
+To test the split deployment locally with real CORS and login, use isolated
+demo data. From the repository root in PowerShell, build both frontends for
+the local test API:
+
+```powershell
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8767/"
+npm --prefix flight_control_ui\flight-control run build
+npm --prefix flight_control_ui\grounds-crew run build
+```
+
+In a second terminal at the repository root, start the isolated backend:
+
+```powershell
+$env:API_ONLY = "true"
+$env:GATE_DEMO_MODE = "1"
+$env:DATABASE_PATH = Join-Path ([System.IO.Path]::GetTempPath()) ("gate-split-" + [guid]::NewGuid().ToString() + ".sqlite3")
+$env:DEMO_AUTH_USERNAME = "demo"
+$env:DEMO_AUTH_PASSWORD = "test-password-long-enough"
+$env:DEMO_AUTH_SECRET = "test-signing-secret-long-enough-for-hs256"
+$env:CORS_ORIGINS = "http://127.0.0.1:8765,http://127.0.0.1:8766"
+python -m uvicorn api:app --host 127.0.0.1 --port 8767 --workers 1
+```
+
+These are test-only credentials; never use them for a deployed service. In
+two more terminals at the repository root, serve the two builds:
+
+```powershell
+python -m http.server 8765 --bind 127.0.0.1 --directory flight_control_ui\flight-control\dist
+```
+
+```powershell
+python -m http.server 8766 --bind 127.0.0.1 --directory flight_control_ui\grounds-crew\dist
+```
+
+In another terminal run:
+
+```powershell
+$env:GATE_RUN_SPLIT_TESTS = "1"
+npm run test:e2e -- split.spec.ts --workers=1
+```
+
+Stop the three servers afterward. Rebuild both frontends with
+`VITE_API_BASE_URL` unset before using the regular local demo.
 
 To run the longer timing checks, start a separate isolated API in one terminal
 with the virtual environment active and the frontend builds in place:

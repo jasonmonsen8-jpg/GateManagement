@@ -1,15 +1,22 @@
 from datetime import datetime, timedelta, timezone
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager, suppress
+import hashlib
+import hmac
 import logging
 import os
+from threading import Lock
+from time import monotonic
 import urllib.parse
 import urllib.request
 import json
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 import jwt
@@ -78,12 +85,26 @@ class OidcCallbackRequest(BaseModel):
 	codeVerifier: str
 
 
+class DemoLoginRequest(BaseModel):
+	username: str = Field(min_length=1, max_length=256)
+	password: str = Field(min_length=1, max_length=1024)
+
+
 def create_configured_repository() -> DatabaseRepository:
 	sqlitePath = os.getenv(
-		"GATE_MANAGEMENT_DATABASE",
-		"gate-management.sqlite3",
+		"DATABASE_PATH",
+		os.getenv("GATE_MANAGEMENT_DATABASE", "gate-management.sqlite3"),
 	)
+	if not sqlitePath.strip():
+		raise ValueError("Database path must not be empty")
 	return DatabaseRepository(sqlitePath)
+
+
+def api_only_from_environment() -> bool:
+	value = os.getenv("API_ONLY", "").strip().lower()
+	if value not in ("", "0", "false", "1", "true"):
+		raise ValueError("API_ONLY must be true or false")
+	return value in ("1", "true")
 
 
 def load_oidc_public_key():
@@ -114,7 +135,23 @@ def create_app(
 	oidcClientId: str | None = None,
 	oidcRedirectUri: str | None = None,
 	oidcScope: str = "openid profile email",
+	apiOnly: bool = False,
+	demoUsername: str | None = None,
+	demoPassword: str | None = None,
+	demoSecret: str | None = None,
+	corsOrigins: list[str] | None = None,
 ) -> FastAPI:
+	demoAuthConfigured = any(value is not None for value in (demoUsername, demoPassword, demoSecret))
+	if apiOnly or demoAuthConfigured:
+		if not demoUsername or not demoPassword or not demoSecret:
+			raise ValueError("Demo username, password and signing secret are required")
+		if len(demoPassword) < 16 or len(demoSecret.encode("utf-8")) < 32:
+			raise ValueError("Demo password must be at least 16 characters and signing secret at least 32 bytes")
+		if len(demoUsername) > 256 or len(demoPassword) > 1024:
+			raise ValueError("Demo username or password exceeds the login length limit")
+	if corsOrigins and "*" in corsOrigins:
+		raise ValueError("CORS origins must be explicit, not a wildcard")
+
 	@asynccontextmanager
 	async def lifespan(_app: FastAPI):
 		async def check_overdue() -> None:
@@ -139,36 +176,33 @@ def create_app(
 			with suppress(asyncio.CancelledError):
 				await task
 
-	app = FastAPI(title="Westlake Airport Gate Management", lifespan=lifespan)
-	app.mount(
-		"/passenger",
-		StaticFiles(
-			directory="flight_control_ui/passenger/dist",
-			html=True,
-		),
-		name="passenger",
+	app = FastAPI(
+		title="Westlake Airport Gate Management", lifespan=lifespan,
+		docs_url=None if apiOnly else "/docs",
+		redoc_url=None if apiOnly else "/redoc",
+		openapi_url=None if apiOnly else "/openapi.json",
 	)
-	app.mount(
-		"/flight-control",
-		StaticFiles(
-			directory="flight_control_ui/flight-control/dist",
-			html=True,
-		),
-		name="flight-control",
-	)
-	app.mount(
-		"/grounds-crew",
-		StaticFiles(
-			directory="flight_control_ui/grounds-crew/dist",
-			html=True,
-		),
-		name="grounds-crew",
-	)
-	app.mount(
-		"/flight-deck",
-		StaticFiles(directory="flight_control_ui/flight-deck", html=True),
-		name="flight-deck",
-	)
+	if not apiOnly:
+		app.mount(
+			"/passenger",
+			StaticFiles(directory="flight_control_ui/passenger/dist", html=True),
+			name="passenger",
+		)
+		app.mount(
+			"/flight-control",
+			StaticFiles(directory="flight_control_ui/flight-control/dist", html=True),
+			name="flight-control",
+		)
+		app.mount(
+			"/grounds-crew",
+			StaticFiles(directory="flight_control_ui/grounds-crew/dist", html=True),
+			name="grounds-crew",
+		)
+		app.mount(
+			"/flight-deck",
+			StaticFiles(directory="flight_control_ui/flight-deck", html=True),
+			name="flight-deck",
+		)
 	regulator = GateRegulator(
 		gates=gates or [],
 		flights=flights or [],
@@ -191,11 +225,75 @@ def create_app(
 	if apiToken is not None:
 		roleTokens.setdefault("legacy", apiToken)
 
+	def isDemoToken(authorization: str | None) -> bool:
+		if not demoSecret or not authorization or not authorization.startswith("Bearer "):
+			return False
+		token = authorization.removeprefix("Bearer ").strip()
+		if token in revokedTokens:
+			return False
+		try:
+			payload = jwt.decode(token, demoSecret, algorithms=["HS256"], options={"require": ["exp", "iat", "sub", "kind", "jti"]})
+		except jwt.InvalidTokenError:
+			return False
+		return payload["kind"] == "gate-demo" and payload["sub"] == demoUsername
+
+	@app.middleware("http")
+	async def protect_demo_api(request: Request, call_next):
+		path = request.url.path
+		if demoAuthConfigured and (path == "/api" or path.startswith("/api/")):
+			if not (path == "/api/auth/login" and request.method == "POST"):
+				if not isDemoToken(request.headers.get("Authorization")):
+					return JSONResponse(status_code=401, content={"detail": "Sign in required"})
+		return await call_next(request)
+
+	if corsOrigins:
+		app.add_middleware(
+			CORSMiddleware,
+			allow_origins=corsOrigins,
+			allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+			allow_headers=["Authorization", "Content-Type"],
+		)
+
+	loginFailures: deque[float] = deque()
+	loginLock = Lock()
+
+	@app.post("/api/auth/login")
+	def demo_login(request: DemoLoginRequest, response: Response) -> dict[str, str | int]:
+		if not demoUsername or not demoPassword or not demoSecret:
+			raise HTTPException(status_code=503, detail="Demo login is not configured")
+		with loginLock:
+			now = monotonic()
+			while loginFailures and now - loginFailures[0] >= 60:
+				loginFailures.popleft()
+			if len(loginFailures) >= 5:
+				raise HTTPException(status_code=429, detail="Too many login attempts; try again later", headers={"Retry-After": "60"})
+			usernameMatches = hmac.compare_digest(
+				hashlib.sha256(request.username.encode("utf-8")).digest(),
+				hashlib.sha256(demoUsername.encode("utf-8")).digest(),
+			)
+			passwordMatches = hmac.compare_digest(
+				hashlib.sha256(request.password.encode("utf-8")).digest(),
+				hashlib.sha256(demoPassword.encode("utf-8")).digest(),
+			)
+			if not (usernameMatches and passwordMatches):
+				loginFailures.append(now)
+				raise HTTPException(status_code=401, detail="Invalid username or password")
+			loginFailures.clear()
+		issuedAt = datetime.now(timezone.utc)
+		token = jwt.encode({
+			"sub": demoUsername, "kind": "gate-demo", "iat": issuedAt,
+			"exp": issuedAt + timedelta(hours=1), "jti": str(uuid4()),
+		}, demoSecret, algorithm="HS256")
+		response.headers["Cache-Control"] = "no-store"
+		return {"access_token": token, "token_type": "bearer", "expires_in": 3600}
+
 	def requireMutationAuthorization(
 		requiredRole: str,
 		authorization: str | None = None,
 	) -> None:
-		if not roleTokens and jwtSecret is None and jwtPublicKey is None:
+		if isDemoToken(authorization):
+			return
+		if not roleTokens and jwtSecret is None and jwtPublicKey is None and not demoAuthConfigured:
 			return
 		if not authorization or not authorization.startswith("Bearer "):
 			raise HTTPException(
@@ -817,6 +915,11 @@ app = create_app(
 	if os.getenv("GATE_DEMO_MODE") == "1"
 	else [],
 	repository=create_configured_repository(),
+	apiOnly=api_only_from_environment(),
+	demoUsername=os.getenv("DEMO_AUTH_USERNAME"),
+	demoPassword=os.getenv("DEMO_AUTH_PASSWORD"),
+	demoSecret=os.getenv("DEMO_AUTH_SECRET"),
+	corsOrigins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()],
 	apiToken=os.getenv("GATE_API_TOKEN"),
 	jwtSecret=os.getenv("GATE_JWT_SECRET"),
 	jwtPublicKey=load_oidc_public_key(),

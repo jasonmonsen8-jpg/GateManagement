@@ -1,4 +1,5 @@
 import './style.css'
+import { createApiClient } from '../../shared/api'
 
 interface NotificationItem {
   notificationId: string
@@ -72,6 +73,7 @@ const readinessButton = document.querySelector<HTMLButtonElement>('#readiness-bu
 const readinessResult = document.querySelector<HTMLParagraphElement>('#readiness-result')!
 const gateIssueButton = document.querySelector<HTMLButtonElement>('#gate-issue-button')!
 const gateIssueResult = document.querySelector<HTMLParagraphElement>('#gate-issue-result')!
+const apiFetch = createApiClient(app, () => void loadNotifications())
 let notificationsLoading = false
 let assignmentOptionsSnapshot = ''
 
@@ -101,7 +103,7 @@ async function loadNotifications(): Promise<void> {
       notificationList.replaceChildren()
       throw new Error('Enter a valid crew ID')
     }
-    const response = await fetch(`/api/notifications?crewId=${selectedCrewId}`)
+    const response = await apiFetch(`/api/notifications?crewId=${selectedCrewId}`)
     if (!response.ok) {
       throw new Error(`Notification request failed (${response.status})`)
     }
@@ -169,7 +171,7 @@ async function loadNotifications(): Promise<void> {
 
       const unreceived = uniqueNotifications.filter((notification) => !notification.received)
       for (let index = 0; index < unreceived.length; index += 500) {
-        const receipt = await fetch('/api/notifications/receipts', {
+        const receipt = await apiFetch('/api/notifications/receipts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -212,7 +214,7 @@ readinessButton.addEventListener('click', async () => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     }
-    const response = await fetch(`/api/grounds-crew/${crewIdValue}/readiness`, {
+    const response = await apiFetch(`/api/grounds-crew/${crewIdValue}/readiness`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ checklist: checklist.value, notificationId: readinessAssignment.value }),
@@ -246,7 +248,7 @@ gateIssueButton.addEventListener('click', async () => {
   gateIssueButton.disabled = true
   gateIssueResult.textContent = 'Reporting gate issue...'
   try {
-    const response = await fetch(`/api/grounds-crew/${crewIdValue}/gate-issue`, {
+    const response = await apiFetch(`/api/grounds-crew/${crewIdValue}/gate-issue`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ notificationId: readinessAssignment.value }),

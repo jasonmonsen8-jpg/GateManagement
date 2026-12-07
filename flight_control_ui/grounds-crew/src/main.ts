@@ -1,5 +1,5 @@
 import './style.css'
-import { createApiClient } from '../../shared/api'
+import { apiFetch } from '../../shared/api'
 
 interface NotificationItem {
   notificationId: string
@@ -73,7 +73,6 @@ const readinessButton = document.querySelector<HTMLButtonElement>('#readiness-bu
 const readinessResult = document.querySelector<HTMLParagraphElement>('#readiness-result')!
 const gateIssueButton = document.querySelector<HTMLButtonElement>('#gate-issue-button')!
 const gateIssueResult = document.querySelector<HTMLParagraphElement>('#gate-issue-result')!
-const apiFetch = createApiClient(app, () => void loadNotifications())
 let notificationsLoading = false
 let assignmentOptionsSnapshot = ''
 

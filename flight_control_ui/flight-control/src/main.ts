@@ -1,5 +1,5 @@
 import './style.css'
-import { createApiClient } from '../../shared/api'
+import { apiFetch } from '../../shared/api'
 
 interface FlightSchedule {
   flightNumber: string
@@ -122,12 +122,6 @@ const departureResult = document.querySelector<HTMLParagraphElement>('#departure
 const updatedAt = document.querySelector<HTMLParagraphElement>('#updated-at')!
 const alertsError = document.querySelector<HTMLParagraphElement>('#alerts-error')!
 const alertsList = document.querySelector<HTMLUListElement>('#alerts-list')!
-const apiFetch = createApiClient(app, () => {
-  void loadFlights()
-  void loadGates()
-  void loadAlerts()
-})
-
 let flights: FlightSchedule[] = []
 let flightOptionsSnapshot = ''
 let gateOptionsSnapshot = ''

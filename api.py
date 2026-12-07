@@ -1,22 +1,13 @@
 from datetime import datetime, timedelta, timezone
 import asyncio
-from collections import deque
 from contextlib import asynccontextmanager, suppress
-import hashlib
-import hmac
 import logging
 import os
-from threading import Lock
-from time import monotonic
-import urllib.parse
-import urllib.request
-import json
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 import jwt
@@ -76,20 +67,6 @@ class ExternalScheduleRequest(BaseModel):
 	updateTimestamp: datetime
 
 
-class RefreshRequest(BaseModel):
-	refreshToken: str
-
-
-class OidcCallbackRequest(BaseModel):
-	code: str
-	codeVerifier: str
-
-
-class DemoLoginRequest(BaseModel):
-	username: str = Field(min_length=1, max_length=256)
-	password: str = Field(min_length=1, max_length=1024)
-
-
 def create_configured_repository() -> DatabaseRepository:
 	sqlitePath = os.getenv(
 		"DATABASE_PATH",
@@ -130,25 +107,9 @@ def create_app(
 	jwtPublicKey: object | None = None,
 	jwtIssuer: str | None = None,
 	jwtAudience: str | None = None,
-	oidcAuthorizationEndpoint: str | None = None,
-	oidcTokenEndpoint: str | None = None,
-	oidcClientId: str | None = None,
-	oidcRedirectUri: str | None = None,
-	oidcScope: str = "openid profile email",
 	apiOnly: bool = False,
-	demoUsername: str | None = None,
-	demoPassword: str | None = None,
-	demoSecret: str | None = None,
 	corsOrigins: list[str] | None = None,
 ) -> FastAPI:
-	demoAuthConfigured = any(value is not None for value in (demoUsername, demoPassword, demoSecret))
-	if apiOnly or demoAuthConfigured:
-		if not demoUsername or not demoPassword or not demoSecret:
-			raise ValueError("Demo username, password and signing secret are required")
-		if len(demoPassword) < 16 or len(demoSecret.encode("utf-8")) < 32:
-			raise ValueError("Demo password must be at least 16 characters and signing secret at least 32 bytes")
-		if len(demoUsername) > 256 or len(demoPassword) > 1024:
-			raise ValueError("Demo username or password exceeds the login length limit")
 	if corsOrigins and "*" in corsOrigins:
 		raise ValueError("CORS origins must be explicit, not a wildcard")
 
@@ -220,31 +181,9 @@ def create_app(
 	flightDeckReadiness: set[str] = set()
 	manualFallbackNotifications: set[str] = set()
 	inMemoryAlerts: list[dict[str, str]] = []
-	revokedTokens: set[str] = set()
 	roleTokens = dict(apiTokens or {})
 	if apiToken is not None:
 		roleTokens.setdefault("legacy", apiToken)
-
-	def isDemoToken(authorization: str | None) -> bool:
-		if not demoSecret or not authorization or not authorization.startswith("Bearer "):
-			return False
-		token = authorization.removeprefix("Bearer ").strip()
-		if token in revokedTokens:
-			return False
-		try:
-			payload = jwt.decode(token, demoSecret, algorithms=["HS256"], options={"require": ["exp", "iat", "sub", "kind", "jti"]})
-		except jwt.InvalidTokenError:
-			return False
-		return payload["kind"] == "gate-demo" and payload["sub"] == demoUsername
-
-	@app.middleware("http")
-	async def protect_demo_api(request: Request, call_next):
-		path = request.url.path
-		if demoAuthConfigured and (path == "/api" or path.startswith("/api/")):
-			if not (path == "/api/auth/login" and request.method == "POST"):
-				if not isDemoToken(request.headers.get("Authorization")):
-					return JSONResponse(status_code=401, content={"detail": "Sign in required"})
-		return await call_next(request)
 
 	if corsOrigins:
 		app.add_middleware(
@@ -254,46 +193,11 @@ def create_app(
 			allow_headers=["Authorization", "Content-Type"],
 		)
 
-	loginFailures: deque[float] = deque()
-	loginLock = Lock()
-
-	@app.post("/api/auth/login")
-	def demo_login(request: DemoLoginRequest, response: Response) -> dict[str, str | int]:
-		if not demoUsername or not demoPassword or not demoSecret:
-			raise HTTPException(status_code=503, detail="Demo login is not configured")
-		with loginLock:
-			now = monotonic()
-			while loginFailures and now - loginFailures[0] >= 60:
-				loginFailures.popleft()
-			if len(loginFailures) >= 5:
-				raise HTTPException(status_code=429, detail="Too many login attempts; try again later", headers={"Retry-After": "60"})
-			usernameMatches = hmac.compare_digest(
-				hashlib.sha256(request.username.encode("utf-8")).digest(),
-				hashlib.sha256(demoUsername.encode("utf-8")).digest(),
-			)
-			passwordMatches = hmac.compare_digest(
-				hashlib.sha256(request.password.encode("utf-8")).digest(),
-				hashlib.sha256(demoPassword.encode("utf-8")).digest(),
-			)
-			if not (usernameMatches and passwordMatches):
-				loginFailures.append(now)
-				raise HTTPException(status_code=401, detail="Invalid username or password")
-			loginFailures.clear()
-		issuedAt = datetime.now(timezone.utc)
-		token = jwt.encode({
-			"sub": demoUsername, "kind": "gate-demo", "iat": issuedAt,
-			"exp": issuedAt + timedelta(hours=1), "jti": str(uuid4()),
-		}, demoSecret, algorithm="HS256")
-		response.headers["Cache-Control"] = "no-store"
-		return {"access_token": token, "token_type": "bearer", "expires_in": 3600}
-
 	def requireMutationAuthorization(
 		requiredRole: str,
 		authorization: str | None = None,
 	) -> None:
-		if isDemoToken(authorization):
-			return
-		if not roleTokens and jwtSecret is None and jwtPublicKey is None and not demoAuthConfigured:
+		if not roleTokens and jwtSecret is None and jwtPublicKey is None:
 			return
 		if not authorization or not authorization.startswith("Bearer "):
 			raise HTTPException(
@@ -301,11 +205,6 @@ def create_app(
 				detail="Bearer authentication required",
 			)
 		token = authorization.removeprefix("Bearer ").strip()
-		if token in revokedTokens:
-			raise HTTPException(
-				status_code=401,
-				detail="Token has been revoked",
-			)
 		roles = [
 			role
 			for role, configuredToken in roleTokens.items()
@@ -367,79 +266,6 @@ def create_app(
 			"status": "ok",
 			"database": database,
 		}
-
-	@app.post("/api/auth/logout")
-	def logout(
-		authorization: str | None = Header(default=None),
-	) -> dict[str, bool]:
-		if authorization and authorization.startswith("Bearer "):
-			token = authorization.removeprefix("Bearer ").strip()
-			if token:
-				revokedTokens.add(token)
-		return {"loggedOut": True}
-
-	@app.get("/api/auth/config")
-	def oidc_config() -> dict[str, str | bool]:
-		configured = bool(
-			oidcAuthorizationEndpoint
-			and oidcTokenEndpoint
-			and oidcClientId
-			and oidcRedirectUri
-		)
-		return {
-			"configured": configured,
-			"authorizationEndpoint": oidcAuthorizationEndpoint or "",
-			"tokenEndpoint": oidcTokenEndpoint or "",
-			"clientId": oidcClientId or "",
-			"redirectUri": oidcRedirectUri or "",
-			"scope": oidcScope,
-		}
-
-	def exchange_oidc_token(formFields: dict[str, str]) -> dict[str, object]:
-		if not oidcTokenEndpoint:
-			raise HTTPException(status_code=503, detail="OIDC token endpoint is not configured")
-		try:
-			body = urllib.parse.urlencode(formFields).encode("utf-8")
-			request = urllib.request.Request(
-				oidcTokenEndpoint,
-				data=body,
-				headers={"Content-Type": "application/x-www-form-urlencoded"},
-				method="POST",
-			)
-			with urllib.request.urlopen(request, timeout=10.0) as response:
-				result = json.loads(response.read().decode("utf-8"))
-			if not isinstance(result, dict):
-				raise ValueError("OIDC token response was not a JSON object")
-			return result
-		except HTTPException:
-			raise
-		except Exception as error:
-			raise HTTPException(
-				status_code=502,
-				detail=f"OIDC token exchange failed: {error}",
-			)
-
-	@app.post("/api/auth/callback")
-	def oidc_callback(request: OidcCallbackRequest) -> dict[str, object]:
-		if not oidcClientId or not oidcRedirectUri:
-			raise HTTPException(status_code=503, detail="OIDC client is not configured")
-		return exchange_oidc_token({
-			"grant_type": "authorization_code",
-			"client_id": oidcClientId,
-			"redirect_uri": oidcRedirectUri,
-			"code": request.code,
-			"code_verifier": request.codeVerifier,
-		})
-
-	@app.post("/api/auth/refresh")
-	def oidc_refresh(request: RefreshRequest) -> dict[str, object]:
-		if not oidcClientId:
-			raise HTTPException(status_code=503, detail="OIDC client is not configured")
-		return exchange_oidc_token({
-			"grant_type": "refresh_token",
-			"client_id": oidcClientId,
-			"refresh_token": request.refreshToken,
-		})
 
 	@app.get("/api/schedule")
 	def get_schedule() -> list[dict[str, object]]:
@@ -916,20 +742,12 @@ app = create_app(
 	else [],
 	repository=create_configured_repository(),
 	apiOnly=api_only_from_environment(),
-	demoUsername=os.getenv("DEMO_AUTH_USERNAME"),
-	demoPassword=os.getenv("DEMO_AUTH_PASSWORD"),
-	demoSecret=os.getenv("DEMO_AUTH_SECRET"),
 	corsOrigins=[origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()],
 	apiToken=os.getenv("GATE_API_TOKEN"),
 	jwtSecret=os.getenv("GATE_JWT_SECRET"),
 	jwtPublicKey=load_oidc_public_key(),
 	jwtIssuer=os.getenv("GATE_JWT_ISSUER"),
 	jwtAudience=os.getenv("GATE_JWT_AUDIENCE"),
-	oidcAuthorizationEndpoint=os.getenv("GATE_OIDC_AUTHORIZATION_ENDPOINT"),
-	oidcTokenEndpoint=os.getenv("GATE_OIDC_TOKEN_ENDPOINT"),
-	oidcClientId=os.getenv("GATE_OIDC_CLIENT_ID"),
-	oidcRedirectUri=os.getenv("GATE_OIDC_REDIRECT_URI"),
-	oidcScope=os.getenv("GATE_OIDC_SCOPE", "openid profile email"),
 	apiTokens={
 		"flight_control": os.getenv("FLIGHT_CONTROL_API_TOKEN"),
 		"grounds_crew": os.getenv("GROUNDS_CREW_API_TOKEN"),

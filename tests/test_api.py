@@ -131,63 +131,23 @@ def test_api_only_starts_without_frontend_builds_and_uses_external_database(tmp_
 	monkeypatch.chdir(tmp_path)
 	monkeypatch.setenv("API_ONLY", "true")
 	monkeypatch.setenv("DATABASE_PATH", str(database))
-	monkeypatch.setenv("DEMO_AUTH_USERNAME", "demo-user")
-	monkeypatch.setenv("DEMO_AUTH_PASSWORD", "test-password-long-enough")
-	monkeypatch.setenv("DEMO_AUTH_SECRET", "test-signing-secret-long-enough-for-hs256")
 	app = runpy.run_path(str(api_file))["app"]
 	with TestClient(app) as client:
 		assert client.get("/health").json()["database"] == "sqlite"
-		assert client.get("/api/schedule").status_code == 401
+		assert client.get("/api/schedule").status_code == 200
+		assert client.post("/api/grounds-crew/7/readiness", json={"checklist": "Ready"}).status_code == 200
 		assert client.get("/flight-control/").status_code == 404
 	assert database.exists()
 	assert DatabaseRepository(database).getAssignments() == ()
 
 
-def test_api_only_requires_complete_strong_demo_credentials() -> None:
-	with pytest.raises(ValueError, match="required"):
-		create_app(apiOnly=True)
-	with pytest.raises(ValueError, match="at least"):
-		create_app(apiOnly=True, demoUsername="demo", demoPassword="short", demoSecret="short")
-
-
-def test_demo_login_protects_reads_and_writes_and_logout_revokes_token() -> None:
-	import jwt
-	from datetime import datetime, timezone
-
-	app = create_app(
-		apiOnly=True, demoUsername="demo-user",
-		demoPassword="test-password-long-enough",
-		demoSecret="test-signing-secret-long-enough-for-hs256",
-	)
+def test_sign_in_endpoints_are_removed() -> None:
+	app = create_app(apiOnly=True)
 	with TestClient(app) as client:
-		assert client.get("/health").status_code == 200
-		for path in ("/api/schedule", "/api/notifications", "/api/auth/config"):
-			assert client.get(path).status_code == 401
-		assert client.post("/api/grounds-crew/7/readiness", json={"checklist": "Ready"}).status_code == 401
-		assert client.post("/api/flight-deck/WL101/ready").status_code == 401
-		assert client.get("/api/schedule", headers={"Authorization": "Bearer invalid"}).status_code == 401
-		expired = jwt.encode({
-			"sub": "demo-user", "kind": "gate-demo", "iat": datetime.now(timezone.utc) - timedelta(hours=2),
-			"exp": datetime.now(timezone.utc) - timedelta(hours=1), "jti": "expired",
-		}, "test-signing-secret-long-enough-for-hs256", algorithm="HS256")
-		assert client.get("/api/schedule", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
-		assert client.post("/api/auth/login", json={"username": "demo-user", "password": "wrong"}).status_code == 401
-		login = client.post("/api/auth/login", json={"username": "demo-user", "password": "test-password-long-enough"})
-		assert login.status_code == 200
-		assert login.headers["cache-control"] == "no-store"
-		headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-		assert client.get("/api/schedule", headers=headers).status_code == 200
-		assert client.post("/api/grounds-crew/7/readiness", headers=headers, json={"checklist": "Ready"}).status_code == 200
-		assert client.post("/api/auth/logout", headers=headers).status_code == 200
-		assert client.get("/api/schedule", headers=headers).status_code == 401
-
-
-def test_demo_login_limits_failed_attempts() -> None:
-	app = create_app(apiOnly=True, demoUsername="demo", demoPassword="test-password-long-enough", demoSecret="test-signing-secret-long-enough-for-hs256")
-	with TestClient(app) as client:
-		for _ in range(5):
-			assert client.post("/api/auth/login", json={"username": "demo", "password": "wrong"}).status_code == 401
-		assert client.post("/api/auth/login", json={"username": "demo", "password": "test-password-long-enough"}).status_code == 429
+		assert client.post("/api/auth/login", json={"username": "demo", "password": "password"}).status_code == 404
+		assert client.get("/api/auth/config").status_code == 404
+		for path in ("/api/auth/logout", "/api/auth/callback", "/api/auth/refresh"):
+			assert client.post(path, json={}).status_code == 404
 
 
 @pytest.mark.parametrize("origin", [
@@ -195,11 +155,8 @@ def test_demo_login_limits_failed_attempts() -> None:
 	"https://gatemanagement-4glx.onrender.com",
 	"http://localhost:5174",
 ])
-def test_demo_cors_preflight_and_unauthorized_responses(origin) -> None:
-	app = create_app(
-		apiOnly=True, demoUsername="demo", demoPassword="test-password-long-enough",
-		demoSecret="test-signing-secret-long-enough-for-hs256", corsOrigins=[origin],
-	)
+def test_cors_preflight_for_configured_origins(origin) -> None:
+	app = create_app(apiOnly=True, corsOrigins=[origin])
 	with TestClient(app) as client:
 		preflight = client.options("/api/notifications", headers={
 			"Origin": origin, "Access-Control-Request-Method": "POST",
@@ -351,91 +308,6 @@ def test_manual_fallback_is_recorded() -> None:
 	assert response.status_code == 200
 	assert fallbacks.status_code == 200
 	assert "notification-123" in fallbacks.json()
-
-
-def test_logout_revokes_static_bearer_token() -> None:
-	app = create_app(
-		gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
-		flights=[
-			Flight(
-				flightNumber="WL101",
-				origin="SLC",
-				scheduledArrival=utc_now() + timedelta(minutes=30),
-				scheduledDeparture=utc_now() + timedelta(hours=2),
-			)
-		],
-		repository=None,
-		apiTokens={"flight_control": "flight-secret"},
-	)
-
-	with TestClient(app) as client:
-		logout = client.post(
-			"/api/auth/logout",
-			headers={"Authorization": "Bearer flight-secret"},
-		)
-		assignment = client.post(
-			"/api/gates/A1/assign",
-			json={"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 1},
-			headers={"Authorization": "Bearer flight-secret"},
-		)
-
-	assert logout.status_code == 200
-	assert logout.json() == {"loggedOut": True}
-	assert assignment.status_code == 401
-
-
-def test_logout_without_authorization_is_safe() -> None:
-	app = create_app(gates=[], flights=[], repository=None)
-
-	with TestClient(app) as client:
-		response = client.post("/api/auth/logout")
-
-	assert response.status_code == 200
-	assert response.json() == {"loggedOut": True}
-
-
-def test_oidc_config_endpoint_reports_provider_settings() -> None:
-	app = create_app(
-		gates=[],
-		flights=[],
-		repository=None,
-		oidcAuthorizationEndpoint="https://identity.example.test/authorize",
-		oidcTokenEndpoint="https://identity.example.test/token",
-		oidcClientId="gate-management",
-		oidcRedirectUri="http://127.0.0.1:8000/passenger/",
-		oidcScope="openid profile email",
-	)
-
-	with TestClient(app) as client:
-		response = client.get("/api/auth/config")
-
-	assert response.status_code == 200
-	assert response.json()["configured"] is True
-	assert response.json()["clientId"] == "gate-management"
-
-
-def test_oidc_callback_requires_configuration() -> None:
-	app = create_app(gates=[], flights=[], repository=None)
-
-	with TestClient(app) as client:
-		response = client.post(
-			"/api/auth/callback",
-			json={"code": "test-code", "codeVerifier": "test-verifier"},
-		)
-
-	assert response.status_code == 503
-
-
-def test_oidc_refresh_requires_configuration() -> None:
-	app = create_app(gates=[], flights=[], repository=None)
-
-	with TestClient(app) as client:
-		response = client.post(
-			"/api/auth/refresh",
-			json={"refreshToken": "test-refresh-token"},
-		)
-
-	assert response.status_code == 503
 
 
 def test_schedule_endpoint_returns_public_flights() -> None:

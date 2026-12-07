@@ -305,15 +305,15 @@ gate returns HTTP 409; a maintenance conflict also records a Flight Deck in-app
 alert. Delivery is not a production-grade queue. With no
 webhook, delivery is accepted locally.
 
-The local demo does not require authentication by default. Its legacy optional
-role-token/JWT settings protect selected mutations only. Do not expose that
-configuration on an untrusted network. For the authenticated split deployment,
-see below.
+The demo does not require authentication by default. Its legacy optional
+role-token/JWT settings protect selected mutations only; there is no sign-in
+flow in the application. Do not expose this configuration on an untrusted
+network.
 
 - Read: `GET /health`, `/api/schedule`, `/api/gates/available`,
   `/api/notifications`, `/api/notifications/acknowledgements`,
   `/api/grounds-crew/readiness`, `/api/flight-deck/readiness`,
-  `/api/notifications/manual-fallback`, `/api/auth/config`,
+  `/api/notifications/manual-fallback`,
   `/api/alerts?recipient=flight_control` or `flight_deck`.
 - Write: `POST /api/gates/{gateId}/assign`,
   `/api/flights/{flightId}/departure`, `/api/flight-deck/{flightId}/approaching`,
@@ -321,8 +321,7 @@ see below.
   `/api/notifications/receipts`,
   `/api/grounds-crew/{crewId}/readiness`, `/api/flight-deck/{flightId}/ready`,
   `/api/notifications/{notificationId}/manual-fallback`,
-  `/api/integrations/schedule-updates`, `/api/auth/logout`,
-  `/api/auth/callback`, `/api/auth/refresh`.
+  `/api/integrations/schedule-updates`.
 
 Use [Swagger UI](http://127.0.0.1:8000/docs) for request schemas. The builds
 from Quick Start are also served by FastAPI at
@@ -357,15 +356,8 @@ service (not on Render):
 | `API_ONLY` | `true` (required; disables static mounts and API documentation) |
 | `DATABASE_PATH` | `/var/lib/gate-management/gate-management.sqlite3` |
 | `CORS_ORIGINS` | `https://groundscrew.onrender.com,https://gatemanagement-4glx.onrender.com,http://localhost:5173,http://localhost:5174,http://localhost:5175,http://127.0.0.1:5173,http://127.0.0.1:5174,http://127.0.0.1:5175` |
-| `DEMO_AUTH_USERNAME` | Your demo login username |
-| `DEMO_AUTH_PASSWORD` | A unique random password of at least 16 characters |
-| `DEMO_AUTH_SECRET` | A separate random signing secret of at least 32 bytes |
 | `GATE_DEMO_MODE` | `1`, if you want the sample flights and gates |
 
-Keep the password and signing secret on the VM in a restricted secret store or
-root-readable service environment file; never commit them or put them in
-`VITE_` variables. For example, generate independent values using
-`python -c "import secrets; print(secrets.token_urlsafe(32))"` on the VM.
 `DATABASE_PATH` takes precedence over the existing `GATE_MANAGEMENT_DATABASE`
 setting. Create the database directory outside the checkout and give the
 service account permission to write there.
@@ -373,23 +365,16 @@ service account permission to write there.
 Start `uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1` behind an
 HTTPS reverse proxy. Keep port 8000 closed externally in both the Oracle VCN
 and VM firewall. The proxy must terminate TLS with a trusted, automatically
-renewed IP certificate and forward the authorization header. Do not expose
-the API until TLS, authentication and firewall rules have been verified.
+renewed IP certificate.
 
-API-only startup fails if the demo credentials are missing or too short.
-In this mode every `/api/...` route requires the demo bearer token except
-`POST /api/auth/login`; `/health` is public. CORS preflights are handled
-before authentication. Each frontend has its own sign-in screen and keeps
-the one-hour token in that tab's session storage. Expired sessions require
-sign-in again. Sign-out revokes tokens only in the current process; restarting
-the server clears revocations, so rotate `DEMO_AUTH_SECRET` if a token must be
-invalidated across restarts. Login throttling is process-local and can be
-exhausted by other users; use network-level abuse controls as well.
+**Security:** Without configured legacy tokens, anyone who can reach the API
+can read and modify demo data. CORS and HTTPS do not restrict access to
+authorized users. Do not expose this API publicly without an independently
+verified access-control layer; use only demo data. If legacy API token or JWT
+settings are configured, selected mutations still require tokens, which these
+frontends do not supply.
 
-This is one shared demo account with access to all API operations, not
-per-user or per-role authorization. Browser storage is vulnerable to
-cross-site scripting. Protect the VM and account credentials, and use only
-demo data. The Passenger and Flight Deck pages are not included in this
+The Passenger and Flight Deck pages are not included in this
 API-only split deployment. SQLite WAL is not enabled automatically; verify
 the deployed SQLite library has the WAL-reset fix before considering it.
 Keep backups separately and test restores with `sqlite_backup.py`.
@@ -448,7 +433,7 @@ npm run test:e2e -- --workers=1
 Stop the test API with Ctrl+C. The browser suite uses the FastAPI-served builds,
 not the Vite dev servers.
 
-To test the split deployment locally with real CORS and login, use isolated
+To test the split deployment locally with real CORS, use isolated
 demo data. From the repository root in PowerShell, build both frontends for
 the local test API:
 
@@ -464,15 +449,11 @@ In a second terminal at the repository root, start the isolated backend:
 $env:API_ONLY = "true"
 $env:GATE_DEMO_MODE = "1"
 $env:DATABASE_PATH = Join-Path ([System.IO.Path]::GetTempPath()) ("gate-split-" + [guid]::NewGuid().ToString() + ".sqlite3")
-$env:DEMO_AUTH_USERNAME = "demo"
-$env:DEMO_AUTH_PASSWORD = "test-password-long-enough"
-$env:DEMO_AUTH_SECRET = "test-signing-secret-long-enough-for-hs256"
 $env:CORS_ORIGINS = "http://127.0.0.1:8765,http://127.0.0.1:8766"
 python -m uvicorn api:app --host 127.0.0.1 --port 8767 --workers 1
 ```
 
-These are test-only credentials; never use them for a deployed service. In
-two more terminals at the repository root, serve the two builds:
+In two more terminals at the repository root, serve the two builds:
 
 ```powershell
 python -m http.server 8765 --bind 127.0.0.1 --directory flight_control_ui\flight-control\dist

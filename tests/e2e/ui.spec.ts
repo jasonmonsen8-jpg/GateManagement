@@ -41,46 +41,6 @@ test('Grounds Crew UI loads', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Signal readiness' })).toBeVisible()
 })
 
-for (const [path, heading, apiPath] of [
-  ['/flight-control/', 'Flight Control', '/api/schedule'],
-  ['/grounds-crew/', 'Grounds Crew', '/api/notifications'],
-]) {
-  test(`${heading} supports login and authenticated API requests`, async ({ page }) => {
-    let authenticatedRead = false
-    await page.route('**/api/**', async (route) => {
-      const request = route.request()
-      const url = new URL(request.url())
-      if (url.pathname === '/api/auth/login') {
-        const body = request.postDataJSON() as { username: string, password: string }
-        if (body.username !== 'demo' || body.password !== 'valid-password') {
-          await route.fulfill({ status: 401, json: { detail: 'Invalid credentials' } })
-        } else {
-          await route.fulfill({ json: { access_token: 'test-session' } })
-        }
-      } else if (request.headers().authorization !== 'Bearer test-session') {
-        await route.fulfill({ status: 401, json: { detail: 'Sign in required' } })
-      } else if (url.pathname === '/api/auth/logout') {
-        await route.fulfill({ json: { loggedOut: true } })
-      } else {
-        if (url.pathname === apiPath) authenticatedRead = true
-        await route.fulfill({ json: [] })
-      }
-    })
-    await page.goto(path)
-    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-    await page.getByLabel('Username').fill('demo')
-    await page.getByLabel('Password').fill('wrong')
-    await page.getByRole('button', { name: 'Sign in' }).click()
-    await expect(page.getByRole('alert')).toContainText('Sign in failed')
-    await page.getByLabel('Password').fill('valid-password')
-    await page.getByRole('button', { name: 'Sign in' }).click()
-    await expect(page.getByRole('heading', { name: heading })).toBeVisible()
-    await expect.poll(() => authenticatedRead).toBe(true)
-    await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-  })
-}
-
 test('Flight Control keeps an in-progress selection during refresh', async ({ page }) => {
   await page.goto('/flight-control/')
   await page.locator('#selected-gate').selectOption('A1')

@@ -119,13 +119,11 @@ Vite proxies `/api` to port 8000. The dev servers normally use ports 5173,
 
 ## Core Use Case Walkthrough
 
-With the API running, the demo seeds flights `WL101` (SLC to DEN),
+With the API running, the demo provides flights `WL101` (SLC to DEN),
 `WL202` (SLC to PHX), and `WL303` (SLC to LAS), with gates `A1`, `B2`,
-`C3`, and `D4` at API startup. When seeded with a year-long schedule,
-`B2` and `C3` have pre-assigned flights (WL202 and WL101 respectively),
-leaving `A1` and `D4` available for new assignments. Use either additional
-flight to repeat the assignment workflow with a different gate;
-each flight can be assigned only until it has departed.
+`C3`, and `D4` at API startup. Existing database assignments and maintenance
+reports determine which gates are available. For this walkthrough, use a fresh
+database; each flight can be assigned only until it has departed.
 
 1. Open [Flight Control](http://127.0.0.1:8000/flight-control/). Under **Prepare
    the assignment**, select gate `A1 — Terminal 1`, enter `1` for **Grounds
@@ -153,7 +151,10 @@ each flight can be assigned only until it has departed.
 6. **Maintenance exception:** in Grounds Crew, with Crew ID `1` and the WL101
    assignment selected, click **Report gate unavailable**. The page confirms
    that A1 was reported and Flight Control alerted. Flight Control and Flight
-   Deck display an alert identifying A1 and WL101. The A1 assignment stays in
+   Deck display an alert identifying A1 and WL101. Grounds Crew shows
+   **Gate Unavailable - Reassign**, and Flight Control shows **Needs Reassignment**.
+   Only active assignments can be selected for reporting; historical
+   notifications show **Assignment ended**. The A1 assignment stays in
    place until Flight Control selects a replacement: in Flight Control select
    `B2 — Terminal 2`, check the landing confirmation, select `WL101` if
    necessary, and click **Assign gate**. The assignment moves to B2; A1 remains

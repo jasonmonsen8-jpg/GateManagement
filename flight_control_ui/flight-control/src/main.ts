@@ -11,6 +11,7 @@ interface FlightSchedule {
   terminal: string | null
   gateId: string | null
   status: string
+  gateStatus: string | null
 }
 
 interface AvailableGate {
@@ -131,7 +132,6 @@ let gatesLoading = false
 let alertsLoading = false
 let departureSending = false
 let assignmentSending = false
-let maintenanceGates = new Set<string>()
 
 function escapeHtml(value: unknown): string {
   const element = document.createElement('span')
@@ -197,7 +197,7 @@ async function loadFlights(): Promise<void> {
       ? '<tr><td colspan="6">No flights are currently scheduled.</td></tr>'
       : flights.map((flight) => {
         let displayStatus = flight.status
-        if (flight.gateId && maintenanceGates.has(flight.gateId) && flight.status === 'GateAssigned') {
+        if (flight.gateStatus === 'Maintenance' && flight.status === 'GateAssigned') {
           displayStatus = 'Needs Reassignment'
         }
         return `
@@ -238,17 +238,8 @@ async function loadAlerts(): Promise<void> {
   try {
     const response = await apiFetch('/api/alerts?recipient=flight_control')
     if (!response.ok) throw new Error(`Alert request failed (${response.status})`)
-    const alerts = await response.json() as { message: string, createdAt: string, kind?: string }[]
-    
-    // Extract maintenance gates from alerts
-    maintenanceGates.clear()
-    for (const alert of alerts) {
-      const gateMatch = alert.message.match(/gate\s+([A-Z]\d+)/i)
-      if (gateMatch && alert.kind === 'gate_maintenance') {
-        maintenanceGates.add(gateMatch[1])
-      }
-    }
-    
+    const alerts = await response.json() as { message: string, createdAt: string }[]
+
     alertsList.replaceChildren()
     if (alerts.length === 0) {
       const item = document.createElement('li')

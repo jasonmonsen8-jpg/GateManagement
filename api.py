@@ -294,6 +294,10 @@ def create_app(
 				"terminal": flight.terminal,
 				"gateId": flight.gateId,
 				"status": flight.status.value,
+				"gateStatus": (
+					regulator.gates[flight.gateId].gateStatus.value
+					if flight.gateId in regulator.gates else None
+				),
 			}
 			for flight in schedule
 		]
@@ -415,10 +419,21 @@ def create_app(
 	def get_notifications(
 		crewId: int | None = Query(default=None, gt=0),
 	) -> list[dict[str, object]]:
+		regulator.syncAssignments()
 		if regulator.repository is not None:
 			updates = regulator.repository.getGateUpdates()
+			activeNotificationIds = regulator.repository.getActiveAssignmentNotificationIds()
 		else:
 			updates = tuple(regulator.gateUpdates)
+			latestAssignments = {
+				update.flightId: update
+				for update in updates if update.updateType is UpdateType.ASSIGNMENT
+			}
+			activeNotificationIds = {
+				update.updateId for update in latestAssignments.values()
+				if (gate := regulator.gates.get(update.gateId)) is not None
+				and gate.currentFlight == update.flightId
+			}
 		acknowledged = (
 			set(regulator.repository.getAcknowledgedNotifications())
 			if regulator.repository is not None
@@ -433,9 +448,9 @@ def create_app(
 		for update in updates:
 			if update.updateType is UpdateType.ASSIGNMENT and (crewId is None or update.crewId == crewId):
 				status = update.status.value
-				# If the gate is under maintenance, override status to "Maintenance"
+				active = update.updateId in activeNotificationIds
 				gate = regulator.gates.get(update.gateId)
-				if gate is not None and gate.gateStatus is GateStatus.MAINTENANCE:
+				if active and gate is not None and gate.gateStatus is GateStatus.MAINTENANCE:
 					status = "Maintenance"
 				result.append({
 					"notificationId": update.updateId,
@@ -445,6 +460,7 @@ def create_app(
 					"eta": update.eta,
 					"sentAt": update.timestamp,
 					"status": status,
+					"active": active,
 					"acknowledged": update.updateId in acknowledged,
 					"received": update.updateId in received,
 					"recipientCrewId": update.crewId,

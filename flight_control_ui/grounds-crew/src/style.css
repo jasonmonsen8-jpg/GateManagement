@@ -120,6 +120,11 @@ button:disabled {
   color: #856404;
 }
 
+.notification-badge[data-status="ended"] {
+  background: #e8edf1;
+  color: #43515d;
+}
+
 .notification-badge[data-status="reassignment"] {
   background: #f8d7da;
   color: #721c24;

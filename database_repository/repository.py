@@ -365,6 +365,23 @@ class DatabaseRepository:
 				"SELECT gate_id, flight_id, terminal FROM gate_assignments"
 			).fetchall())
 
+	def getActiveAssignmentNotificationIds(self) -> set[str]:
+		with self._connect() as connection:
+			return {row[0] for row in connection.execute(
+				"""
+				SELECT u.update_id
+				FROM gate_updates AS u
+				JOIN gate_assignments AS a
+				  ON a.flight_id = u.flight_id AND a.gate_id = u.gate_id
+				WHERE u.update_type = ?
+				  AND u.rowid = (
+				    SELECT MAX(rowid) FROM gate_updates
+				    WHERE flight_id = u.flight_id AND update_type = ?
+				  )
+				""",
+				(UpdateType.ASSIGNMENT.value, UpdateType.ASSIGNMENT.value),
+			)}
+
 	def getMaintenanceGates(self) -> set[str]:
 		with self._connect() as connection:
 			return {row[0] for row in connection.execute("SELECT gate_id FROM gate_maintenance")}

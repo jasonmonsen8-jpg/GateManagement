@@ -9,6 +9,7 @@ interface NotificationItem {
   eta: string | null
   sentAt: string
   status: string
+  active: boolean
   acknowledged: boolean
   received: boolean
   recipientCrewId: number | null
@@ -110,9 +111,9 @@ async function loadNotifications(): Promise<void> {
     if (Number(crewId.value) !== selectedCrewId) return
 
     const assignments = notifications.filter((notification) => notification.recipientCrewId === selectedCrewId)
-      .sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt))
+      .sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.sentAt) - Date.parse(a.sentAt))
     
-    // Deduplicate notifications by flight number, keeping only the most recent for each flight
+    // Prefer the active assignment when showing one notification per flight.
     const seenFlights = new Set<string>()
     const uniqueNotifications = assignments.filter((notification) => {
       if (seenFlights.has(notification.flightNumber)) {
@@ -121,20 +122,21 @@ async function loadNotifications(): Promise<void> {
       seenFlights.add(notification.flightNumber)
       return true
     })
-    const optionsSnapshot = JSON.stringify(uniqueNotifications.map(({ notificationId, flightNumber, terminal, gateId }) =>
+    const activeAssignments = uniqueNotifications.filter((notification) => notification.active)
+    const optionsSnapshot = JSON.stringify(activeAssignments.map(({ notificationId, flightNumber, terminal, gateId }) =>
       [notificationId, flightNumber, terminal, gateId]))
     if (optionsSnapshot !== assignmentOptionsSnapshot) {
       const selected = readinessAssignment.value
       readinessAssignment.replaceChildren(new Option('Select an assignment', ''))
-      for (const assignment of uniqueNotifications) {
+      for (const assignment of activeAssignments) {
         readinessAssignment.add(new Option(
           `${assignment.flightNumber} — Gate ${assignment.gateId} (Terminal ${assignment.terminal})`,
           assignment.notificationId,
         ))
       }
-      readinessAssignment.value = uniqueNotifications.some((assignment) => assignment.notificationId === selected)
+      readinessAssignment.value = activeAssignments.some((assignment) => assignment.notificationId === selected)
         ? selected
-        : uniqueNotifications[0]?.notificationId || ''
+        : selected ? '' : activeAssignments[0]?.notificationId || ''
       assignmentOptionsSnapshot = optionsSnapshot
     }
 
@@ -145,7 +147,10 @@ async function loadNotifications(): Promise<void> {
         let badgeStatus = 'pending'
         let badgeText = 'Pending Readiness'
         
-        if (notification.status === 'Maintenance') {
+        if (!notification.active) {
+          badgeStatus = 'ended'
+          badgeText = 'Assignment ended'
+        } else if (notification.status === 'Maintenance') {
           badgeStatus = 'reassignment'
           badgeText = 'Gate Unavailable - Reassign'
         } else if (notification.acknowledged) {
@@ -255,8 +260,10 @@ gateIssueButton.addEventListener('click', async () => {
     const result = await response.json() as { detail?: string, gateId?: string }
     if (!response.ok) throw new Error(result.detail || 'Gate issue report failed')
     gateIssueResult.textContent = `Gate ${result.gateId} reported unavailable. Flight Control has been alerted.`
+    void loadNotifications()
   } catch (error) {
     gateIssueResult.textContent = error instanceof Error ? error.message : 'Gate issue report failed'
+    void loadNotifications()
   } finally {
     gateIssueButton.disabled = false
   }

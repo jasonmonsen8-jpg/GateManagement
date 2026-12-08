@@ -1008,6 +1008,8 @@ def test_crew_reports_unavailable_gate_and_reassigns(tmp_path, persistent) -> No
 		assert client.post("/api/grounds-crew/7/gate-issue", json=report).json()["status"] == "Maintenance"
 		assert client.post("/api/grounds-crew/7/gate-issue", json=report).status_code == 409
 		assert client.get("/api/schedule").json()[0]["gateId"] == "A1"
+		assert client.get("/api/schedule").json()[0]["gateStatus"] == "Maintenance"
+		assert client.get("/api/notifications", params={"crewId": 7}).json()[0]["active"] is True
 		for recipient in ("flight_control", "flight_deck"):
 			alerts = client.get("/api/alerts", params={"recipient": recipient}).json()
 			assert any("A1" in alert["message"] and "WL101" in alert["message"] for alert in alerts)
@@ -1016,6 +1018,9 @@ def test_crew_reports_unavailable_gate_and_reassigns(tmp_path, persistent) -> No
 				assert restarted.get("/api/schedule").json()[0]["gateId"] == "A1"
 				assert "A1" not in {gate["gateNumber"] for gate in restarted.get("/api/gates/available").json()}
 		assert client.post("/api/gates/B2/assign", json=body).status_code == 200
+		notifications = client.get("/api/notifications", params={"crewId": 7}).json()
+		assert [(item["gateId"], item["active"]) for item in notifications] == [("A1", False), ("B2", True)]
+		assert client.get("/api/schedule").json()[0]["gateStatus"] == "Occupied"
 		assert "A1" not in {gate["gateNumber"] for gate in client.get("/api/gates/available").json()}
 		assert client.post("/api/grounds-crew/7/gate-issue", json=report).status_code == 409
 		assert client.post(
@@ -1052,6 +1057,7 @@ def test_departure_does_not_clear_reported_gate_maintenance(tmp_path, persistent
 		notification = client.get("/api/notifications", params={"crewId": 7}).json()[0]["notificationId"]
 		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification}).status_code == 200
 		assert client.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 200
+		assert client.get("/api/notifications", params={"crewId": 7}).json()[0]["active"] is False
 		assert client.get("/api/gates/available").json() == []
 
 
@@ -1081,6 +1087,32 @@ def test_notification_status_changes_to_maintenance_when_gate_reported_unavailab
 		assert len(notifications_after) == 1
 		assert notifications_after[0]["status"] == "Maintenance"
 		assert notifications_after[0]["notificationId"] == notification_id
+
+
+def test_notification_maintenance_status_syncs_between_instances(tmp_path) -> None:
+	database_path = tmp_path / "shared-maintenance.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))],
+			repository=DatabaseRepository(database_path),
+		)
+
+	with TestClient(make_app()) as reporting, TestClient(make_app()) as other:
+		assert reporting.post("/api/gates/A1/assign", json={
+			"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7,
+		}).status_code == 200
+		notification = reporting.get("/api/notifications", params={"crewId": 7}).json()[0]
+		assert reporting.post("/api/grounds-crew/7/gate-issue", json={
+			"notificationId": notification["notificationId"],
+		}).status_code == 200
+		assert other.get("/api/notifications", params={"crewId": 7}).json()[0]["status"] == "Maintenance"
+		assert other.get("/api/schedule").json()[0]["gateStatus"] == "Maintenance"
+		assert any(
+			alert["kind"] == "gate_maintenance"
+			for alert in other.get("/api/alerts?recipient=flight_control").json()
+		)
 
 
 @pytest.mark.parametrize("persistent", [False, True])

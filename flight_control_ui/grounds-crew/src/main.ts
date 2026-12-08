@@ -15,6 +15,11 @@ interface NotificationItem {
   recipientCrewId: number | null
 }
 
+interface MaintenanceGate {
+  gateNumber: string
+  terminal: string
+}
+
 const app = document.querySelector<HTMLDivElement>('#app')
 
 if (!app) {
@@ -59,6 +64,14 @@ Crew ready</textarea>
         <p>Use the selected flight and gate assignment above. Flight Control will choose a replacement.</p>
         <button id="gate-issue-button" type="button">Report gate unavailable</button>
         <p id="gate-issue-result" role="status"></p>
+        <h2>Clear gate maintenance</h2>
+        <label for="maintenance-gate">Gate under maintenance</label>
+        <select id="maintenance-gate">
+          <option value="">Select a gate</option>
+        </select>
+        <p id="maintenance-error" class="error" role="alert" hidden></p>
+        <button id="clear-gate-button" type="button" disabled>Mark gate clear</button>
+        <p id="clear-gate-result" role="status"></p>
       </aside>
     </section>
   </main>
@@ -74,8 +87,15 @@ const readinessButton = document.querySelector<HTMLButtonElement>('#readiness-bu
 const readinessResult = document.querySelector<HTMLParagraphElement>('#readiness-result')!
 const gateIssueButton = document.querySelector<HTMLButtonElement>('#gate-issue-button')!
 const gateIssueResult = document.querySelector<HTMLParagraphElement>('#gate-issue-result')!
+const maintenanceGate = document.querySelector<HTMLSelectElement>('#maintenance-gate')!
+const maintenanceError = document.querySelector<HTMLParagraphElement>('#maintenance-error')!
+const clearGateButton = document.querySelector<HTMLButtonElement>('#clear-gate-button')!
+const clearGateResult = document.querySelector<HTMLParagraphElement>('#clear-gate-result')!
 let notificationsLoading = false
 let assignmentOptionsSnapshot = ''
+let maintenanceLoading = false
+let maintenanceOptionsSnapshot = ''
+let clearingGate = false
 
 function escapeHtml(value: unknown): string {
   const element = document.createElement('span')
@@ -91,6 +111,34 @@ function formatTime(value: string | null): string {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(value))
+}
+
+async function loadMaintenanceGates(): Promise<void> {
+  if (maintenanceLoading) return
+  maintenanceLoading = true
+  try {
+    const response = await apiFetch('/api/gates/maintenance')
+    if (!response.ok) throw new Error(`Maintenance gates request failed (${response.status})`)
+    const gates = await response.json() as MaintenanceGate[]
+    const snapshot = JSON.stringify(gates)
+    if (snapshot !== maintenanceOptionsSnapshot) {
+      const selected = maintenanceGate.value
+      maintenanceGate.replaceChildren(new Option('Select a gate', ''))
+      for (const gate of gates) {
+        maintenanceGate.add(new Option(`${gate.gateNumber} — Terminal ${gate.terminal}`, gate.gateNumber))
+      }
+      maintenanceGate.value = gates.some((gate) => gate.gateNumber === selected) ? selected : ''
+      maintenanceOptionsSnapshot = snapshot
+    }
+    maintenanceError.hidden = true
+    clearGateButton.disabled = clearingGate || !maintenanceGate.value
+  } catch (error) {
+    maintenanceError.textContent = error instanceof Error ? error.message : 'Unable to load maintenance gates'
+    maintenanceError.hidden = false
+    clearGateButton.disabled = true
+  } finally {
+    maintenanceLoading = false
+  }
 }
 
 async function loadNotifications(): Promise<void> {
@@ -261,11 +309,51 @@ gateIssueButton.addEventListener('click', async () => {
     if (!response.ok) throw new Error(result.detail || 'Gate issue report failed')
     gateIssueResult.textContent = `Gate ${result.gateId} reported unavailable. Flight Control has been alerted.`
     void loadNotifications()
+    void loadMaintenanceGates()
   } catch (error) {
     gateIssueResult.textContent = error instanceof Error ? error.message : 'Gate issue report failed'
     void loadNotifications()
   } finally {
     gateIssueButton.disabled = false
+  }
+})
+
+maintenanceGate.addEventListener('change', () => {
+  clearGateButton.disabled = clearingGate || maintenanceError.hidden === false || !maintenanceGate.value
+})
+
+clearGateButton.addEventListener('click', async () => {
+  const crewIdValue = Number(crewId.value)
+  if (!Number.isSafeInteger(crewIdValue) || crewIdValue < 1) {
+    clearGateResult.textContent = 'Enter a valid crew ID'
+    return
+  }
+  const gateId = maintenanceGate.value
+  if (!gateId) {
+    clearGateResult.textContent = 'Select a gate under maintenance'
+    return
+  }
+  clearingGate = true
+  clearGateButton.disabled = true
+  clearGateResult.textContent = 'Clearing gate maintenance...'
+  try {
+    const response = await apiFetch(`/api/grounds-crew/${crewIdValue}/gates/${encodeURIComponent(gateId)}/clear`, {
+      method: 'POST',
+    })
+    const result = await response.json() as { detail?: string, status?: string }
+    if (!response.ok) throw new Error(result.detail || 'Unable to clear gate maintenance')
+    if (result.status !== 'Occupied' && result.status !== 'Available') {
+      throw new Error('Unexpected gate status returned after clearing maintenance')
+    }
+    clearGateResult.textContent = result.status === 'Occupied'
+      ? `Gate ${gateId} is clear of maintenance but remains occupied.`
+      : `Gate ${gateId} is clear and available.`
+    void loadNotifications()
+  } catch (error) {
+    clearGateResult.textContent = error instanceof Error ? error.message : 'Unable to clear gate maintenance'
+  } finally {
+    clearingGate = false
+    void loadMaintenanceGates()
   }
 })
 
@@ -277,4 +365,8 @@ crewId.addEventListener('input', () => {
 })
 
 void loadNotifications()
-window.setInterval(() => void loadNotifications(), 1000)
+void loadMaintenanceGates()
+window.setInterval(() => {
+  void loadNotifications()
+  void loadMaintenanceGates()
+}, 1000)

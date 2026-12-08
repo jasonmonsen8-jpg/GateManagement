@@ -79,6 +79,9 @@ class DatabaseRepository:
 				"""
 			)
 			connection.execute(
+				"CREATE TABLE IF NOT EXISTS gate_maintenance_cleared (gate_id TEXT PRIMARY KEY)"
+			)
+			connection.execute(
 				"""
 				CREATE TABLE IF NOT EXISTS in_app_alerts (
 					alert_id TEXT PRIMARY KEY,
@@ -385,6 +388,37 @@ class DatabaseRepository:
 	def getMaintenanceGates(self) -> set[str]:
 		with self._connect() as connection:
 			return {row[0] for row in connection.execute("SELECT gate_id FROM gate_maintenance")}
+
+	def getClearedMaintenanceGates(self) -> set[str]:
+		with self._connect() as connection:
+			return {row[0] for row in connection.execute("SELECT gate_id FROM gate_maintenance_cleared")}
+
+	def clearGateMaintenance(
+		self, gateId: str, crewId: int, clearedAt: datetime, initiallyInMaintenance: bool,
+	) -> bool:
+		with self._connect() as connection:
+			connection.execute("BEGIN IMMEDIATE")
+			reported = connection.execute(
+				"SELECT 1 FROM gate_maintenance WHERE gate_id = ?", (gateId,)
+			).fetchone() is not None
+			cleared = connection.execute(
+				"SELECT 1 FROM gate_maintenance_cleared WHERE gate_id = ?", (gateId,)
+			).fetchone() is not None
+			if not reported and (not initiallyInMaintenance or cleared):
+				return False
+			connection.execute("DELETE FROM gate_maintenance WHERE gate_id = ?", (gateId,))
+			if initiallyInMaintenance:
+				connection.execute(
+					"INSERT OR IGNORE INTO gate_maintenance_cleared (gate_id) VALUES (?)", (gateId,)
+				)
+			message = f"Crew {crewId} reports gate {gateId} is clear of maintenance."
+			eventId = str(uuid4())
+			for recipient in ("flight_control", "flight_deck"):
+				connection.execute(
+					"INSERT INTO in_app_alerts VALUES (?, ?, ?, ?, ?)",
+					(f"{eventId}:{recipient}", recipient, "gate_maintenance_cleared", message, clearedAt.isoformat()),
+				)
+		return True
 
 	def reportGateMaintenance(
 		self, notificationId: str, crewId: int, reportedAt: datetime,

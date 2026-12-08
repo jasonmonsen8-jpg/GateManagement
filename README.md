@@ -158,8 +158,10 @@ database; each flight can be assigned only until it has departed.
    place until Flight Control selects a replacement: in Flight Control select
    `B2 — Terminal 2`, check the landing confirmation, select `WL101` if
    necessary, and click **Assign gate**. The assignment moves to B2; A1 remains
-   under maintenance and cannot be selected. Reported maintenance persists
-   across API restarts; this prototype does not yet provide a repair/reset UI.
+   under maintenance and cannot be selected. After the gate is repaired, Grounds
+   Crew can select it under **Clear gate maintenance** and click **Mark gate
+   clear**. If a flight is still assigned, the gate remains occupied; otherwise
+   it becomes available. Maintenance and clearance persist across API restarts.
 7. **Approach signal:** on Flight Deck, select `WL101` under **Report approaching
    airport** and click **Report approaching**. Flight Control shows `Flight
    WL101 reports approaching the airport.` in its alerts, normally within a
@@ -300,7 +302,7 @@ role-token/JWT settings protect selected mutations only; there is no sign-in
 flow in the application. Do not expose this configuration on an untrusted
 network.
 
-- Read: `GET /health`, `/api/schedule`, `/api/gates/available`,
+- Read: `GET /health`, `/api/schedule`, `/api/gates/available`, `/api/gates/maintenance`,
   `/api/notifications`, `/api/notifications/acknowledgements`,
   `/api/grounds-crew/readiness`, `/api/flight-deck/readiness`,
   `/api/notifications/manual-fallback`,
@@ -310,6 +312,8 @@ network.
   `/api/notifications/{notificationId}/acknowledge`,
   `/api/notifications/receipts`,
   `/api/grounds-crew/{crewId}/readiness`, `/api/flight-deck/{flightId}/ready`,
+  `/api/grounds-crew/{crewId}/gate-issue`,
+  `/api/grounds-crew/{crewId}/gates/{gateId}/clear`,
   `/api/notifications/{notificationId}/manual-fallback`,
   `/api/integrations/schedule-updates`.
 

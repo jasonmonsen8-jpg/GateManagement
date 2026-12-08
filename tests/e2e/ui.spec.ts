@@ -216,6 +216,14 @@ test('Flight Deck reports approach and Flight Control releases the departed gate
 })
 
 test('Grounds Crew reports an unavailable gate and Flight Control reassigns the flight', async ({ page, context, request }) => {
+  const now = Date.now()
+  const scheduleUpdate = await request.post('/api/integrations/schedule-updates', { data: {
+    flightNumber: 'WL202', airline: 'Westlake', origin: 'SLC', destination: 'PHX',
+    scheduledArrival: new Date(now + 15 * 60_000).toISOString(),
+    scheduledDeparture: new Date(now + 120 * 60_000).toISOString(),
+    terminal: null, gateId: null, updateTimestamp: new Date(now).toISOString(),
+  } })
+  expect(scheduleUpdate.ok()).toBeTruthy()
   const assignment = await request.post('/api/gates/B2/assign', {
     data: { flightNumber: 'WL202', landingConditionsConfirmed: true, crewId: 17 },
   })
@@ -241,6 +249,12 @@ test('Grounds Crew reports an unavailable gate and Flight Control reassigns the 
   await expect(control.locator('#selected-gate option[value="B2"]')).toHaveCount(0)
   await expect(page.getByLabel('Flight and gate assignment')).toContainText('WL202 — Gate A1')
   await expect(page.getByLabel('Flight and gate assignment')).not.toContainText('WL202 — Gate B2')
+  await expect(page.getByLabel('Gate under maintenance')).toContainText('B2')
+  await page.getByLabel('Gate under maintenance').selectOption('B2')
+  await page.getByRole('button', { name: 'Mark gate clear' }).click()
+  await expect(page.getByText('Gate B2 is clear and available.')).toBeVisible()
+  await expect(control.locator('#selected-gate option[value="B2"]')).toHaveCount(1)
+  await expect(control.getByText('Crew 17 reports gate B2 is clear of maintenance.')).toBeVisible()
   const departed = await request.post('/api/flights/WL202/departure', { data: { gateId: 'A1' } })
   expect(departed.ok()).toBeTruthy()
   await expect(page.getByLabel('Flight and gate assignment')).not.toContainText('WL202')

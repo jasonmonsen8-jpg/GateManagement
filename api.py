@@ -316,6 +316,16 @@ def create_app(
 			for gate in gates
 		]
 
+	@app.get("/api/gates/maintenance")
+	def get_maintenance_gates() -> list[dict[str, str]]:
+		with regulator._lock:
+			regulator.syncAssignments()
+			return [
+				{"gateNumber": gate.gateNumber, "terminal": gate.gateTerminal}
+				for gate in regulator.gates.values()
+				if gate.gateStatus is GateStatus.MAINTENANCE
+			]
+
 	@app.post("/api/gates/{gateId}/assign")
 	def assign_gate(
 		gateId: str,
@@ -612,6 +622,41 @@ def create_app(
 						"message": message, "createdAt": reportedAt.isoformat(),
 					})
 		return {"crewId": crewId, "gateId": gateId, "flightNumber": flightId, "status": "Maintenance"}
+
+	@app.post("/api/grounds-crew/{crewId}/gates/{gateId}/clear")
+	def clear_gate_maintenance(
+		crewId: int,
+		gateId: str,
+		authorization: str | None = Header(default=None),
+	) -> dict[str, str | int]:
+		requireMutationAuthorization("grounds_crew", authorization)
+		if crewId < 1:
+			raise HTTPException(status_code=422, detail="Crew ID must be positive")
+		clearedAt = datetime.now(timezone.utc)
+		with regulator._lock:
+			regulator.syncAssignments()
+			gate = regulator.gates.get(gateId)
+			if gate is None:
+				raise HTTPException(status_code=404, detail="Gate not found")
+			if gate.gateStatus is not GateStatus.MAINTENANCE:
+				raise HTTPException(status_code=409, detail="Gate is not under maintenance")
+			if regulator.repository is not None:
+				cleared = regulator.repository.clearGateMaintenance(
+					gateId, crewId, clearedAt, gateId in regulator._initialMaintenanceGateIds,
+				)
+				if not cleared:
+					raise HTTPException(status_code=409, detail="Gate is not under maintenance")
+				regulator.syncAssignments()
+			else:
+				regulator._initialMaintenanceGateIds.discard(gateId)
+				gate.gateStatus = GateStatus.OCCUPIED if gate.currentFlight else GateStatus.AVAILABLE
+				message = f"Crew {crewId} reports gate {gateId} is clear of maintenance."
+				for recipient in ("flight_control", "flight_deck"):
+					inMemoryAlerts.append({
+						"alertId": str(uuid4()), "recipient": recipient, "kind": "gate_maintenance_cleared",
+						"message": message, "createdAt": clearedAt.isoformat(),
+					})
+		return {"crewId": crewId, "gateId": gateId, "status": gate.gateStatus.value}
 
 	@app.get("/api/grounds-crew/readiness")
 	def get_ground_crew_readiness() -> list[dict[str, object]]:

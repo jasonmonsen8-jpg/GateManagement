@@ -1062,6 +1062,90 @@ def test_departure_does_not_clear_reported_gate_maintenance(tmp_path, persistent
 
 
 @pytest.mark.parametrize("persistent", [False, True])
+def test_crew_clears_maintenance_without_releasing_an_assigned_gate(tmp_path, persistent) -> None:
+	repository = DatabaseRepository(tmp_path / "clear-gate.sqlite3") if persistent else None
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1"), Gate("B2", GateStatus.AVAILABLE, "2"),
+			       Gate("D4", GateStatus.MAINTENANCE, "4")],
+			flights=[Flight("WL101", "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))],
+			repository=repository,
+		)
+
+	with TestClient(make_app()) as client:
+		body = {"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7}
+		assert client.post("/api/gates/A1/assign", json=body).status_code == 200
+		notification = client.get("/api/notifications?crewId=7").json()[0]["notificationId"]
+		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification}).status_code == 200
+		assert {gate["gateNumber"] for gate in client.get("/api/gates/maintenance").json()} == {"A1", "D4"}
+		assert client.post("/api/grounds-crew/7/gates/A1/clear").json()["status"] == "Occupied"
+		assert client.get("/api/schedule").json()[0]["gateStatus"] == "Occupied"
+		assert client.get("/api/notifications?crewId=7").json()[0]["status"] != "Maintenance"
+		assert "A1" not in {gate["gateNumber"] for gate in client.get("/api/gates/available").json()}
+		assert client.post("/api/grounds-crew/7/gates/A1/clear").status_code == 409
+		assert client.post("/api/grounds-crew/7/gates/UNKNOWN/clear").status_code == 404
+		assert client.post("/api/grounds-crew/0/gates/D4/clear").status_code == 422
+		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification}).status_code == 200
+		assert client.post("/api/gates/B2/assign", json=body).status_code == 200
+		assert client.post("/api/grounds-crew/7/gates/A1/clear").json()["status"] == "Available"
+		assert client.post("/api/grounds-crew/7/gates/D4/clear").json()["status"] == "Available"
+		assert {gate["gateNumber"] for gate in client.get("/api/gates/available").json()} == {"A1", "D4"}
+		assert client.post("/api/gates/D4/assign", json=body).status_code == 200
+		latest = client.get("/api/notifications?crewId=7").json()[-1]["notificationId"]
+		assert client.post("/api/grounds-crew/7/gate-issue", json={"notificationId": latest}).status_code == 200
+		assert {gate["gateNumber"] for gate in client.get("/api/gates/maintenance").json()} == {"D4"}
+		assert client.post("/api/grounds-crew/7/gates/D4/clear").json()["status"] == "Occupied"
+		assert client.post("/api/flights/WL101/departure", json={"gateId": "D4"}).status_code == 200
+		for recipient in ("flight_control", "flight_deck"):
+			assert any(
+				alert["kind"] == "gate_maintenance_cleared" and "gate A1" in alert["message"]
+				for alert in client.get("/api/alerts", params={"recipient": recipient}).json()
+			)
+
+	if repository is not None:
+		with TestClient(make_app()) as restarted:
+			assert {gate["gateNumber"] for gate in restarted.get("/api/gates/available").json()} == {"A1", "B2", "D4"}
+
+
+def test_cleared_maintenance_syncs_between_instances(tmp_path) -> None:
+	database_path = tmp_path / "shared-clear.sqlite3"
+
+	def make_app():
+		return create_app(
+			gates=[Gate("A1", GateStatus.AVAILABLE, "1")],
+			flights=[Flight("WL101", "SLC", utc_now() + timedelta(minutes=15), utc_now() + timedelta(hours=2))],
+			repository=DatabaseRepository(database_path),
+		)
+
+	with TestClient(make_app()) as first, TestClient(make_app()) as second:
+		body = {"flightNumber": "WL101", "landingConditionsConfirmed": True, "crewId": 7}
+		assert first.post("/api/gates/A1/assign", json=body).status_code == 200
+		notification = first.get("/api/notifications?crewId=7").json()[0]["notificationId"]
+		assert first.post("/api/grounds-crew/7/gate-issue", json={"notificationId": notification}).status_code == 200
+		assert second.get("/api/gates/maintenance").json()[0]["gateNumber"] == "A1"
+		assert first.post("/api/flights/WL101/departure", json={"gateId": "A1"}).status_code == 200
+		assert first.post("/api/grounds-crew/7/gates/A1/clear").json()["status"] == "Available"
+		assert second.get("/api/gates/maintenance").json() == []
+		assert second.get("/api/gates/available").json()[0]["gateNumber"] == "A1"
+
+
+def test_clear_maintenance_requires_grounds_crew_role() -> None:
+	app = create_app(
+		gates=[Gate("D4", GateStatus.MAINTENANCE, "4")],
+		apiTokens={"grounds_crew": "crew", "flight_control": "control"},
+	)
+	with TestClient(app) as client:
+		assert client.post("/api/grounds-crew/7/gates/D4/clear").status_code == 401
+		assert client.post(
+			"/api/grounds-crew/7/gates/D4/clear", headers={"Authorization": "Bearer control"},
+		).status_code == 403
+		assert client.post(
+			"/api/grounds-crew/7/gates/D4/clear", headers={"Authorization": "Bearer crew"},
+		).json()["status"] == "Available"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
 def test_notification_status_changes_to_maintenance_when_gate_reported_unavailable(tmp_path, persistent) -> None:
 	repository = DatabaseRepository(tmp_path / "gate-maintenance-notification.sqlite3") if persistent else None
 	app = create_app(

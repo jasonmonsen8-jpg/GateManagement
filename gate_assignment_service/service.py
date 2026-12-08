@@ -40,6 +40,7 @@ class GateRegulator:
 		self._lock = RLock()
 		self._persistedGateIds: set[str] = set()
 		self._persistedFlightIds: set[str] = set()
+		self._syncedMaintenanceGateIds: set[str] = set()
 		self.schedule = Schedule(
 			scheduleId=scheduleId,
 			lastUpdated=datetime.now(timezone.utc),
@@ -56,7 +57,13 @@ class GateRegulator:
 			return
 		with self._lock:
 			assignments = self.repository.getAssignments()
-			maintenanceGates = self._initialMaintenanceGateIds | self.repository.getMaintenanceGates()
+			maintenanceGates = (
+				self._initialMaintenanceGateIds - self.repository.getClearedMaintenanceGates()
+			) | self.repository.getMaintenanceGates()
+			for gateId in (self._syncedMaintenanceGateIds | self._initialMaintenanceGateIds) - maintenanceGates:
+				gate = self.gates.get(gateId)
+				if gate is not None and gate.gateStatus is GateStatus.MAINTENANCE:
+					gate.gateStatus = GateStatus.OCCUPIED if gate.currentFlight else GateStatus.AVAILABLE
 			for gateId in self._persistedGateIds:
 				gate = self.gates.get(gateId)
 				if gate is not None:
@@ -87,6 +94,7 @@ class GateRegulator:
 				gate = self.gates.get(gateId)
 				if gate is not None:
 					gate.gateStatus = GateStatus.MAINTENANCE
+			self._syncedMaintenanceGateIds = maintenanceGates
 			for flightId in self.repository.getDepartedFlights():
 				flight = self.flights.get(flightId)
 				if flight is not None:
